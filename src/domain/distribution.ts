@@ -230,7 +230,7 @@ export function planSignature(
   const active = disciplines.filter((d) => d.inCycle && !d.deletedAt);
   const parts = active.map(
     (d) =>
-      `${d.id}:${d.name}:${d.weight}:${d.difficulty}:${d.sessionMinutesOverride ?? '-'}:${clampAdjustment(d.adjustment)}`,
+      `${d.id}:${d.name}:${d.theme}:${d.weight}:${d.difficulty}:${d.sessionMinutesOverride ?? '-'}:${clampAdjustment(d.adjustment)}`,
   );
   return hashString(
     `${settings.cycleMinutes}|${settings.sessionMinutes}|${settings.minBlockMinutes}|${parts.join(',')}`,

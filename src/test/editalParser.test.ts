@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatEditalToStandard,
   instantiateParsedDiscipline,
   parseEditalText,
 } from '../domain/editalParser';
@@ -89,5 +90,71 @@ RACIOCÍNIO LÓGICO
     expect(firstContent.disciplineId).toBe(disc.id);
     expect(firstContent.checklist.length).toBe(4);
     expect(firstContent.status).toBe('nao_iniciado');
+  });
+
+  it('analisa formato padronizado (# Disciplina / ## Módulo / - Tópico) com precisão', () => {
+    const raw = `
+# Língua Portuguesa
+## Interpretação
+- Compreensão de textos
+- Tipologia textual
+## Gramática
+- Crase e regência
+
+# Direito Penal
+## Parte Geral
+- Aplicação da lei penal
+- Fato típico e ilicitude
+`;
+
+    const result = parseEditalText(raw);
+
+    expect(result.usedStandardFormat).toBe(true);
+    expect(result.errors).toHaveLength(0);
+    expect(result.disciplines).toHaveLength(2);
+    expect(result.disciplines[0].name).toBe('Língua Portuguesa');
+    expect(result.disciplines[0].levels[0].modules.map((m) => m.title)).toEqual([
+      'Interpretação',
+      'Gramática',
+    ]);
+    expect(result.totalContents).toBe(5);
+  });
+
+  it('bloqueia envio inválido (disciplina vazia, módulo vazio, tópico órfão e texto sem conteúdo)', () => {
+    const emptyDisc = parseEditalText('# Direito Penal\n# Português\n- Crase');
+    expect(emptyDisc.errors.some((e) => e.includes('Direito Penal'))).toBe(true);
+
+    const emptyMod = parseEditalText('# Português\n## Módulo Vazio\n## Gramática\n- Crase');
+    expect(emptyMod.errors.some((e) => e.includes('Módulo Vazio'))).toBe(true);
+
+    const orphan = parseEditalText('## Módulo Solto\n- Tópico sem disciplina');
+    expect(orphan.errors.length).toBeGreaterThanOrEqual(2);
+
+    const noHeaderStrict = parseEditalText('1. Regra de três\n2. Porcentagem', {
+      requireDisciplineHeader: true,
+    });
+    expect(noHeaderStrict.errors.length).toBeGreaterThan(0);
+
+    const garbage = parseEditalText('123456 --- ...');
+    expect(garbage.errors.length).toBeGreaterThan(0);
+    expect(garbage.disciplines).toHaveLength(0);
+  });
+
+  it('remove tópicos duplicados com aviso e padroniza texto bruto via formatEditalToStandard', () => {
+    const duped = parseEditalText(`
+# Informática
+- Redes de computadores
+- Redes de computadores
+- Segurança da informação
+`);
+    expect(duped.errors).toHaveLength(0);
+    expect(duped.totalContents).toBe(2);
+    expect(duped.warnings.some((w) => w.includes('duplicado'))).toBe(true);
+
+    const messy = `NOÇÕES DE INFORMÁTICA: 1 Hardware e software. 2 Segurança da informação.`;
+    const standardized = formatEditalToStandard(messy);
+    expect(standardized.text).toContain('# Noções de Informática');
+    expect(standardized.text).toContain('## ');
+    expect(standardized.text).toContain('- Hardware e software');
   });
 });

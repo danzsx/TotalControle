@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Calendar, Check, ChevronDown, ChevronRight, Pencil, Plus, Target, Trash2, X } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
 import { DISCIPLINE_THEMES } from '../../domain/constants';
+import { formatIsoDateBR } from '../../domain/text';
 import type { DisciplineTheme, Exam } from '../../domain/types';
 
 interface ExamManagerModalProps {
@@ -265,7 +266,7 @@ export const ExamManagerModal: React.FC<ExamManagerModalProps> = ({
                         <p className="text-xs text-[#6B7280] truncate">
                           {discCount} {discCount === 1 ? 'disciplina' : 'disciplinas'}
                           {exam.description ? ` · ${exam.description}` : ''}
-                          {exam.targetDate ? ` · Prova: ${exam.targetDate}` : ''}
+                          {exam.targetDate ? ` · Prova: ${formatIsoDateBR(exam.targetDate)}` : ''}
                         </p>
                       </div>
                     </button>

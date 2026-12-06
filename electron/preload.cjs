@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('totalControleDesktop', {
   isDesktop: true,
   loadDbBytes: () => ipcRenderer.invoke('db:load'),
   saveDbBytes: (bytesArray) => ipcRenderer.invoke('db:save', bytesArray),
+  createDbSnapshot: (label) => ipcRenderer.invoke('db:snapshot', label),
   quarantineDb: () => ipcRenderer.invoke('db:quarantine'),
   getDbLocation: () => ipcRenderer.invoke('db:location'),
   revealDataFolder: () => ipcRenderer.invoke('db:reveal-folder'),

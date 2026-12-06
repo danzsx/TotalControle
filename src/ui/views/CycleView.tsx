@@ -1,9 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Compass,
   Layers,
+  Link2,
   ListOrdered,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
@@ -23,6 +26,7 @@ import {
 import { flattenContents } from '../../domain/mastery';
 import type { CycleSettings, Difficulty, DisciplineTheme } from '../../domain/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { Modal } from '../components/ui/Modal';
 import { PageHeader } from '../components/ui/PageHeader';
 import { TimerReadout } from '../components/ui/TimerReadout';
 
@@ -84,6 +88,7 @@ function getProgressPalette(progressPct: number) {
 export const CycleView: React.FC = () => {
   const {
     disciplines,
+    activeDiscipline,
     cycleSettings,
     cycleState,
     activeSession,
@@ -94,6 +99,7 @@ export const CycleView: React.FC = () => {
     jumpToCycleBlock,
     restartCycle,
     startBlockSession,
+    startFreeSession,
     pauseActiveSession,
     resumeActiveSession,
     setActiveSessionNotes,
@@ -105,25 +111,53 @@ export const CycleView: React.FC = () => {
   const elapsedSessionMs = useSessionTimer();
 
   const [selectedContentId, setSelectedContentId] = useState<string>('');
+  const [showTopicPicker, setShowTopicPicker] = useState(false);
+  const [showCycleMenu, setShowCycleMenu] = useState(false);
+  const cycleMenuRef = useRef<HTMLDivElement | null>(null);
   const [manualMinutes, setManualMinutes] = useState<string>('');
   const [showSettings, setShowSettings] = useState(false);
   const [showSequenceModal, setShowSequenceModal] = useState(false);
   const [showDisciplinesModal, setShowDisciplinesModal] = useState(false);
+  const [showFreeStudyModal, setShowFreeStudyModal] = useState(false);
+  const [freeDiscId, setFreeDiscId] = useState<string>('');
+  const [freeMinutesInput, setFreeMinutesInput] = useState<string>('');
+  const [freeStudyError, setFreeStudyError] = useState<string | null>(null);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
 
   useEffect(() => {
-    if (!showSettings && !showSequenceModal && !showDisciplinesModal) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowSettings(false);
-        setShowSequenceModal(false);
-        setShowDisciplinesModal(false);
+    setSelectedContentId('');
+    setShowTopicPicker(false);
+  }, [cycleState.position, cycleState.cycleNumber]);
+
+  useEffect(() => {
+    if (!showCycleMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (cycleMenuRef.current && !cycleMenuRef.current.contains(e.target as Node)) {
+        setShowCycleMenu(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowCycleMenu(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showSettings, showSequenceModal, showDisciplinesModal]);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showCycleMenu]);
+
+  const openFreeStudyModal = () => {
+    const initialDisc = activeDiscipline ?? disciplines[0] ?? null;
+    if (!initialDisc) return;
+    setFreeDiscId(initialDisc.id);
+    setFreeMinutesInput(
+      String(initialDisc.sessionMinutesOverride ?? cycleSettings.sessionMinutes),
+    );
+    setFreeStudyError(null);
+    setShowFreeStudyModal(true);
+  };
 
   const [draftSettings, setDraftSettings] =
     useState<CycleSettings>(cycleSettings);
@@ -168,7 +202,7 @@ export const CycleView: React.FC = () => {
   return (
     <div className="min-h-full flex flex-col gap-5 max-w-[1280px] mx-auto pt-1">
       <PageHeader
-        badge={`Ciclo de Estudos · Ciclo #${cycleState.cycleNumber}`}
+        badge={`Ciclo #${cycleState.cycleNumber}`}
         badgeDotClassName={
           activeSession
             ? progressPct >= 75
@@ -177,7 +211,6 @@ export const CycleView: React.FC = () => {
             : 'bg-[#38BDF8]'
         }
         title="Estudar Agora"
-        subtitle="Um bloco de cada vez, no seu ritmo, com foco sereno e contínuo."
         actions={
           <>
             {blocks.length > 0 && (
@@ -186,38 +219,74 @@ export const CycleView: React.FC = () => {
                 onClick={() => setShowSequenceModal(true)}
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/95 border border-[#EAE9E4] shadow-[0_2px_8px_rgba(17,24,39,0.03)] text-[13px] font-medium text-[#111827] hover:bg-[#FAFAF9] transition cursor-pointer"
               >
-                <ListOrdered className="w-4 h-4 text-[#4B5563]" />
-                Sequência ({blocks.length})
+                <ListOrdered className="w-4 h-4 text-[#6B7280]" />
+                <span>Sequência</span>
+                <span className="text-[11px] text-[#9CA3AF] tabular-nums">{blocks.length}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setShowDisciplinesModal(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/95 border border-[#EAE9E4] shadow-[0_2px_8px_rgba(17,24,39,0.03)] text-[13px] font-medium text-[#111827] hover:bg-[#FAFAF9] transition cursor-pointer"
-            >
-              <Layers className="w-4 h-4 text-[#4B5563]" />
-              Disciplinas e pesos
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDraftSettings(cycleSettings);
-                setSettingsError(null);
-                setShowSettings(true);
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/95 border border-[#EAE9E4] shadow-[0_2px_8px_rgba(17,24,39,0.03)] text-[13px] font-medium text-[#4B5563] hover:bg-[#FAFAF9] hover:text-[#111827] transition cursor-pointer"
-            >
-              <Sliders className="w-4 h-4" />
-              Ajustar ciclo
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmRestartOpen(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/95 border border-[#EAE9E4] shadow-[0_2px_8px_rgba(17,24,39,0.03)] text-[13px] font-medium text-[#4B5563] hover:bg-[#FAFAF9] hover:text-[#111827] transition cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              Reiniciar bloco 1
-            </button>
+            {disciplines.length > 0 && !activeSession && (
+              <button
+                type="button"
+                onClick={openFreeStudyModal}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/95 border border-[#EAE9E4] shadow-[0_2px_8px_rgba(17,24,39,0.03)] text-[13px] font-medium text-[#4B5563] hover:text-[#111827] hover:bg-[#FAFAF9] transition cursor-pointer"
+              >
+                <Compass className="w-4 h-4 text-[#6B7280]" />
+                Estudo livre
+              </button>
+            )}
+            <div className="relative" ref={cycleMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowCycleMenu((v) => !v)}
+                aria-expanded={showCycleMenu}
+                aria-label="Opções do ciclo"
+                title="Opções do ciclo"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/95 border border-[#EAE9E4] shadow-[0_2px_8px_rgba(17,24,39,0.03)] text-[#4B5563] hover:text-[#111827] hover:bg-[#FAFAF9] transition cursor-pointer"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+
+              {showCycleMenu && (
+                <div className="absolute right-0 top-full mt-2 z-40 w-52 rounded-2xl bg-white border border-[#EAE9E4] shadow-xl p-1.5 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCycleMenu(false);
+                      setShowDisciplinesModal(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition text-left cursor-pointer"
+                  >
+                    <Layers className="w-4 h-4 text-[#6B7280]" />
+                    Disciplinas e pesos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCycleMenu(false);
+                      setDraftSettings(cycleSettings);
+                      setSettingsError(null);
+                      setShowSettings(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition text-left cursor-pointer"
+                  >
+                    <Sliders className="w-4 h-4 text-[#6B7280]" />
+                    Ajustar ciclo
+                  </button>
+                  <div className="my-1 border-t border-[#F3F4F6]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCycleMenu(false);
+                      setConfirmRestartOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] transition text-left cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4 text-[#6B7280]" />
+                    Reiniciar bloco 1
+                  </button>
+                </div>
+              )}
+            </div>
           </>
         }
       />
@@ -289,7 +358,7 @@ export const CycleView: React.FC = () => {
                   cy="90"
                   r="82"
                   fill="none"
-                  stroke="#F3F4F6"
+                  className="stroke-[#F3F4F6] dark:stroke-white/10"
                   strokeWidth="6.5"
                 />
                 <circle
@@ -355,10 +424,16 @@ export const CycleView: React.FC = () => {
                 {activeSession.disciplineName}
               </h3>
 
-              {activeSession.contentTitle && (
-                <p className="text-sm text-[#6B7280]">
-                  {activeSession.contentTitle}
+              {activeSession.origin === 'livre' ? (
+                <p className="text-xs font-medium text-[#6D28D9]">
+                  Estudo livre · Sem vínculo com tópicos ou avanço do ciclo
                 </p>
+              ) : (
+                activeSession.contentTitle && (
+                  <p className="text-sm text-[#6B7280]">
+                    {activeSession.contentTitle}
+                  </p>
+                )
               )}
             </div>
 
@@ -368,7 +443,8 @@ export const CycleView: React.FC = () => {
                 className="text-5xl md:text-[60px] font-bold text-[#111827] leading-none"
               />
               <p className="text-xs text-[#6B7280] tabular-nums">
-                Meta do bloco: {formatMinutes(activeSession.plannedMinutes)} · {progressPct}%
+                {activeSession.origin === 'livre' ? 'Meta livre' : 'Meta do bloco'}:{' '}
+                {formatMinutes(activeSession.plannedMinutes)} · {progressPct}%
               </p>
             </div>
 
@@ -451,9 +527,9 @@ export const CycleView: React.FC = () => {
             </div>
           </div>
         ) : currentBlock ? (
-          <div className="relative flex flex-col items-center text-center max-w-xl w-full mx-auto space-y-7">
-            {/* Círculo de prontidão em azul suave (início da jornada) */}
-            <div className="relative w-44 h-44 flex items-center justify-center">
+          <div className="relative flex flex-col items-center text-center max-w-lg w-full mx-auto py-4 md:py-8">
+            {/* Orbe sereno com aro mínimo */}
+            <div className="relative w-36 h-36 flex items-center justify-center mb-9">
               <svg
                 className="absolute inset-0 w-full h-full -rotate-90"
                 viewBox="0 0 180 180"
@@ -462,56 +538,37 @@ export const CycleView: React.FC = () => {
                 <circle
                   cx="90"
                   cy="90"
-                  r="82"
+                  r="84"
                   fill="none"
-                  stroke="#E0F2FE"
-                  strokeWidth="4"
+                  className="stroke-[#EAE9E4] dark:stroke-white/10"
+                  strokeWidth="2"
                 />
               </svg>
-              <div
-                className="w-32 h-32 rounded-full iridescent-orb orb-breathe"
-                style={{
-                  boxShadow:
-                    'inset 0 2px 8px rgba(255,255,255,0.88), 0 14px 36px rgba(56,189,248,0.32)',
-                }}
-              />
+              <div className="w-28 h-28 rounded-full iridescent-orb orb-breathe" />
             </div>
 
-            <div className="space-y-2.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE]/80 px-3.5 py-1 rounded-full">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#38BDF8]" />
-                Estudar agora · Bloco {currentBlock.index + 1} de {blocks.length}
-              </span>
-              <h3 className="font-display text-3xl md:text-[42px] font-bold text-[#111827] tracking-tight leading-tight">
+            {/* Hierarquia limpa: posição discreta -> disciplina -> duração */}
+            <div className="space-y-2.5 mb-9">
+              <p className="inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.16em] text-[#9CA3AF] tabular-nums">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    DISCIPLINE_THEMES[currentBlock.theme]?.dot ?? 'bg-[#38BDF8]'
+                  }`}
+                />
+                Bloco {currentBlock.index + 1} de {blocks.length}
+              </p>
+
+              <h3 className="font-display text-3xl md:text-[42px] font-semibold text-[#111827] tracking-tight leading-[1.12]">
                 {currentBlock.disciplineName}
               </h3>
-              <p className="text-sm text-[#6B7280]">
-                {formatMinutes(currentBlock.plannedMinutes)} sugeridos · Ocorrência{' '}
-                {currentBlock.occurrence}/{currentBlock.totalForDiscipline}
+
+              <p className="text-[14px] text-[#6B7280] tabular-nums">
+                {formatMinutes(currentBlock.plannedMinutes)}
               </p>
             </div>
 
-            {currentBlockContents.length > 0 && (
-              <div className="w-full max-w-sm text-left">
-                <label className="block text-xs text-[#6B7280] mb-1.5 text-center">
-                  Vincular a um conteúdo da trilha (opcional)
-                </label>
-                <select
-                  value={selectedContentId}
-                  onChange={(e) => setSelectedContentId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl text-sm input-ambient"
-                >
-                  <option value="">Estudo geral da disciplina</option>
-                  {currentBlockContents.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            {/* Ações limpas */}
+            <div className="flex items-center justify-center gap-3">
               <button
                 type="button"
                 onClick={() => {
@@ -524,48 +581,119 @@ export const CycleView: React.FC = () => {
                     found?.title ?? null,
                   );
                 }}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#111827] text-white text-sm font-medium hover:bg-[#1F2937] shadow-sm transition-all cursor-pointer"
+                className="inline-flex items-center gap-2.5 px-7 py-3 rounded-full bg-[#111827] text-white text-sm font-medium hover:bg-[#1F2937] shadow-sm transition-all cursor-pointer"
               >
-                <Play className="w-4 h-4" />
+                <Play className="w-4 h-4 fill-current" />
                 Iniciar estudo
               </button>
               <button
                 type="button"
                 onClick={skipCurrentBlock}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#F3F4F6] text-[#111827] text-sm font-medium hover:bg-[#E5E7EB] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-3 rounded-full text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] text-sm font-medium transition-colors cursor-pointer"
               >
-                <SkipForward className="w-4 h-4 text-[#4B5563]" />
-                Pular bloco
+                <SkipForward className="w-4 h-4" />
+                Pular
               </button>
             </div>
+
+            {/* Vínculo opcional de tópico sob demanda (zero ruído por padrão) */}
+            {currentBlockContents.length > 0 && (
+              <div className="mt-7 w-full max-w-xs flex flex-col items-center">
+                {selectedContentId ? (
+                  <div className="inline-flex items-center gap-2 max-w-full px-3.5 py-1.5 rounded-full surface-inset text-xs text-[#4B5563]">
+                    <Link2 className="w-3.5 h-3.5 shrink-0 text-[#9CA3AF]" />
+                    <span className="truncate">
+                      {currentBlockContents.find((c) => c.id === selectedContentId)?.title}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedContentId('');
+                        setShowTopicPicker(false);
+                      }}
+                      aria-label="Remover tópico vinculado"
+                      className="text-[#9CA3AF] hover:text-[#111827] transition cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : showTopicPicker ? (
+                  <div className="w-full flex items-center gap-1.5">
+                    <select
+                      value={selectedContentId}
+                      onChange={(e) => {
+                        setSelectedContentId(e.target.value);
+                        if (e.target.value) setShowTopicPicker(false);
+                      }}
+                      aria-label="Vincular tópico da trilha"
+                      autoFocus
+                      className="flex-1 min-w-0 px-3.5 py-2 rounded-xl text-xs input-ambient"
+                    >
+                      <option value="">Selecionar tópico da trilha...</option>
+                      {currentBlockContents.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setShowTopicPicker(false)}
+                      aria-label="Fechar seletor de tópico"
+                      className="w-8 h-8 rounded-xl flex items-center justify-center text-[#9CA3AF] hover:text-[#111827] hover:bg-[#F3F4F6] transition cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowTopicPicker(true)}
+                    className="inline-flex items-center gap-1.5 text-xs text-[#9CA3AF] hover:text-[#4B5563] transition cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Vincular tópico
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <div className="relative flex flex-col items-center text-center py-8 space-y-4">
             <div className="w-20 h-20 rounded-full iridescent-orb opacity-75" />
             <p className="text-sm text-[#6B7280]">
-              Ative ao menos uma disciplina para gerar os blocos do ciclo.
+              Ative ao menos uma disciplina para gerar os blocos do ciclo ou inicie um estudo livre.
             </p>
-            <button
-              type="button"
-              onClick={() => setShowDisciplinesModal(true)}
-              className="px-4 py-2 rounded-xl bg-[#111827] text-white text-sm font-medium hover:bg-[#1F2937] transition cursor-pointer"
-            >
-              Selecionar disciplinas
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {disciplines.length > 0 && (
+                <button
+                  type="button"
+                  onClick={openFreeStudyModal}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6D28D9] text-white text-sm font-medium hover:bg-[#5B21B6] transition cursor-pointer"
+                >
+                  <Compass className="w-4 h-4" />
+                  Estudo livre
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowDisciplinesModal(true)}
+                className="px-4 py-2 rounded-xl bg-[#111827] text-white text-sm font-medium hover:bg-[#1F2937] transition cursor-pointer"
+              >
+                Selecionar disciplinas
+              </button>
+            </div>
           </div>
         )}
       </section>
 
       {/* Modal: Sequência Intercalada do Ciclo (sob demanda) */}
-      {showSequenceModal && (
-        <div
-          className="fixed inset-0 z-50 bg-[#111827]/30 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowSequenceModal(false)}
-        >
-          <div
-            className="w-full max-w-3xl max-h-[82vh] overflow-y-auto rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-[0_24px_60px_rgba(17,24,39,0.14)] space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <Modal
+        open={showSequenceModal}
+        onClose={() => setShowSequenceModal(false)}
+        ariaLabel="Sequência Intercalada do Ciclo"
+      >
+        <div className="w-full max-w-3xl max-h-[82vh] overflow-y-auto rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-[0_24px_60px_rgba(17,24,39,0.14)] space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-lg font-bold text-[#111827]">
@@ -622,19 +750,15 @@ export const CycleView: React.FC = () => {
               })}
             </div>
           </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Modal: Disciplinas e Pesos no Ciclo (sob demanda) */}
-      {showDisciplinesModal && (
-        <div
-          className="fixed inset-0 z-50 bg-[#111827]/30 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowDisciplinesModal(false)}
-        >
-          <div
-            className="w-full max-w-3xl max-h-[84vh] overflow-y-auto rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-[0_24px_60px_rgba(17,24,39,0.14)] space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <Modal
+        open={showDisciplinesModal}
+        onClose={() => setShowDisciplinesModal(false)}
+        ariaLabel="Disciplinas e Pesos no Ciclo"
+      >
+        <div className="w-full max-w-3xl max-h-[84vh] overflow-y-auto rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-[0_24px_60px_rgba(17,24,39,0.14)] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-lg font-bold text-[#111827]">
@@ -826,20 +950,18 @@ export const CycleView: React.FC = () => {
               })}
             </div>
           </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Modal: Parâmetros do Algoritmo de Distribuição */}
-      {showSettings && (
-        <div
-          className="fixed inset-0 z-50 bg-[#111827]/30 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowSettings(false)}
+      <Modal
+        open={showSettings}
+        onClose={() => setShowSettings(false)}
+        ariaLabel="Parâmetros do Algoritmo de Distribuição"
+      >
+        <form
+          onSubmit={handleSaveSettings}
+          className="w-full max-w-xl rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-[0_24px_60px_rgba(17,24,39,0.14)] space-y-4"
         >
-          <form
-            onSubmit={handleSaveSettings}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-[0_24px_60px_rgba(17,24,39,0.14)] space-y-4"
-          >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-bold text-[#111827]">
                 Parâmetros do Algoritmo de Distribuição
@@ -925,8 +1047,136 @@ export const CycleView: React.FC = () => {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </Modal>
+      {/* Modal: Estudo Livre de Disciplina */}
+      <Modal
+        open={showFreeStudyModal}
+        onClose={() => setShowFreeStudyModal(false)}
+        ariaLabel="Estudo livre de disciplina"
+      >
+        <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setFreeStudyError(null);
+              if (!freeDiscId) {
+                setFreeStudyError('Selecione uma disciplina.');
+                return;
+              }
+              const mins = Number(freeMinutesInput);
+              if (!Number.isFinite(mins) || mins < 1 || mins > 360) {
+                setFreeStudyError('Informe uma meta entre 1 e 360 minutos.');
+                return;
+              }
+              const started = await startFreeSession(freeDiscId, mins);
+              if (started) {
+                setShowFreeStudyModal(false);
+              }
+            }}
+            className="w-full max-w-md rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-[0_24px_60px_rgba(17,24,39,0.14)] space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-lg font-bold text-[#111827]">
+                  Estudo livre
+                </h3>
+                <p className="text-xs text-[#6B7280] mt-0.5">
+                  Estude qualquer disciplina cadastrada sem precisar vincular tópicos nem alterar a ordem do ciclo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFreeStudyModal(false)}
+                className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] transition cursor-pointer"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {freeStudyError && (
+              <p className="text-xs text-[#DC2626]">{freeStudyError}</p>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[#4B5563] mb-1.5">
+                  Disciplina
+                </label>
+                <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                  {disciplines.map((d) => {
+                    const selected = freeDiscId === d.id;
+                    const theme = DISCIPLINE_THEMES[d.theme];
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => {
+                          setFreeDiscId(d.id);
+                          setFreeMinutesInput(
+                            String(
+                              d.sessionMinutesOverride ??
+                                cycleSettings.sessionMinutes,
+                            ),
+                          );
+                        }}
+                        className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl border text-left transition cursor-pointer ${
+                          selected
+                            ? 'bg-[#F3EEFF]/70 border-[#C4B5FD] text-[#111827] font-semibold'
+                            : 'bg-[#FAFAF9] border-[#EAE9E4] text-[#4B5563] hover:bg-white hover:text-[#111827]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${theme.dot}`}
+                          />
+                          <span className="text-sm truncate">{d.name}</span>
+                        </span>
+                        {!d.inCycle && (
+                          <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-[#F3F4F6] text-[#6B7280] shrink-0">
+                            Fora do ciclo
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#4B5563] mb-1">
+                  Meta de tempo (minutos)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={360}
+                  step={5}
+                  value={freeMinutesInput}
+                  onChange={(e) => setFreeMinutesInput(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl text-sm tabular-nums input-ambient"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowFreeStudyModal(false)}
+                className="px-4 py-2 rounded-xl text-sm text-[#6B7280] hover:bg-[#F3F4F6] transition cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-[#111827] hover:bg-[#1F2937] text-white shadow-sm transition cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Iniciar estudo livre
+              </button>
+            </div>
+          </form>
+      </Modal>
+
       <ConfirmDialog
         open={confirmDiscardOpen}
         title="Descartar sessão em andamento?"

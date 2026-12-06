@@ -30,6 +30,7 @@ export type SqlParams = SqlValue[];
 
 export class SqliteDatabase {
   private db: Database;
+  private txDepth = 0;
 
   private constructor(db: Database) {
     this.db = db;
@@ -37,11 +38,23 @@ export class SqliteDatabase {
   }
 
   static async open(initialBytes?: Uint8Array | null): Promise<SqliteDatabase> {
-    const SQL = await getSqlJs();
-    const db = initialBytes ? new SQL.Database(initialBytes) : new SQL.Database();
-    const instance = new SqliteDatabase(db);
+    const instance = await SqliteDatabase.openRaw(initialBytes);
     instance.exec(SQLITE_SCHEMA_SQL);
     return instance;
+  }
+
+  /**
+   * Abre o banco SQLite sem executar DDL/schema automaticamente.
+   * Útil para validar arquivos importados antes de aplicar migrações.
+   */
+  static async openRaw(initialBytes?: Uint8Array | null): Promise<SqliteDatabase> {
+    const SQL = await getSqlJs();
+    const db = initialBytes ? new SQL.Database(initialBytes) : new SQL.Database();
+    return new SqliteDatabase(db);
+  }
+
+  applySchema(): void {
+    this.exec(SQLITE_SCHEMA_SQL);
   }
 
   exec(sql: string): void {
@@ -81,13 +94,35 @@ export class SqliteDatabase {
   }
 
   transaction<T>(fn: () => T): T {
-    this.db.run('BEGIN TRANSACTION;');
+    const depth = this.txDepth;
+    const spName = `sp_${depth}`;
+    if (depth === 0) {
+      this.db.run('BEGIN TRANSACTION;');
+    } else {
+      this.db.run(`SAVEPOINT ${spName};`);
+    }
+    this.txDepth++;
     try {
       const result = fn();
-      this.db.run('COMMIT;');
+      this.txDepth--;
+      if (depth === 0) {
+        this.db.run('COMMIT;');
+      } else {
+        this.db.run(`RELEASE SAVEPOINT ${spName};`);
+      }
       return result;
     } catch (err) {
-      this.db.run('ROLLBACK;');
+      this.txDepth--;
+      try {
+        if (depth === 0) {
+          this.db.run('ROLLBACK;');
+        } else {
+          this.db.run(`ROLLBACK TO SAVEPOINT ${spName};`);
+          this.db.run(`RELEASE SAVEPOINT ${spName};`);
+        }
+      } catch {
+        // Evita mascarar o erro original se o SQLite já tiver feito rollback automático
+      }
       throw err;
     }
   }

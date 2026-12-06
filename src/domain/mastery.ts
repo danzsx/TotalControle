@@ -180,6 +180,20 @@ export function calculateDisciplineMetrics(
   let weightedMasterySum = 0;
   let weightSum = 0;
 
+  const sessionsByContent = new Map<string, SessionRecord[]>();
+  for (const s of discSessions) {
+    if (!s.contentId) continue;
+    const arr = sessionsByContent.get(s.contentId);
+    if (arr) arr.push(s);
+    else sessionsByContent.set(s.contentId, [s]);
+  }
+  const errorsByContent = new Map<string, ErrorRecord[]>();
+  for (const e of discErrors) {
+    const arr = errorsByContent.get(e.contentId);
+    if (arr) arr.push(e);
+    else errorsByContent.set(e.contentId, [e]);
+  }
+
   for (const c of contents) {
     if (c.status === 'concluido') completedCount++;
     if (c.status === 'em_andamento') inProgressCount++;
@@ -189,8 +203,8 @@ export function calculateDisciplineMetrics(
 
     const cm = calculateContentMetrics({
       node: c,
-      sessions: discSessions,
-      errors: discErrors,
+      sessions: sessionsByContent.get(c.id) ?? [],
+      errors: errorsByContent.get(c.id) ?? [],
     });
     completionSum += cm.completion;
     const weight = 0.8 + c.difficulty * 0.2;
@@ -298,6 +312,24 @@ export function calculateGlobalMetrics(
   };
 }
 
+export const SRS_INTERVAL_DAYS = [1, 3, 7, 15, 30] as const;
+
+/**
+ * Calcula a próxima data recomendada de revisão espaçada (SRS leve)
+ * com intervalos crescentes: 1d -> 3d -> 7d -> 15d -> 30d.
+ */
+export function computeNextReviewIso(
+  completedReviewCount: number,
+  fromMs: number = Date.now(),
+): string {
+  const idx = Math.max(
+    0,
+    Math.min(SRS_INTERVAL_DAYS.length - 1, Math.max(0, completedReviewCount - 1)),
+  );
+  const days = SRS_INTERVAL_DAYS[idx];
+  return new Date(fromMs + days * 86_400_000).toISOString();
+}
+
 export interface ReviewSuggestion {
   discipline: Discipline;
   levelTitle: string;
@@ -311,6 +343,16 @@ export function getReviewSuggestions(
   errors: ErrorRecord[] = [],
   nowMs: number = Date.now(),
 ): ReviewSuggestion[] {
+  const highErrorsByContent = new Map<string, number>();
+  for (const e of errors) {
+    if (!e.deletedAt && e.priority === 'alta') {
+      highErrorsByContent.set(
+        e.contentId,
+        (highErrorsByContent.get(e.contentId) ?? 0) + 1,
+      );
+    }
+  }
+
   const suggestions: ReviewSuggestion[] = [];
   for (const d of disciplines) {
     if (d.deletedAt) continue;
@@ -328,9 +370,15 @@ export function getReviewSuggestions(
                   (1000 * 60 * 60 * 24),
               )
             : null;
-          const highErrors = errors.filter(
-            (e) => !e.deletedAt && e.contentId === c.id && e.priority === 'alta',
-          ).length;
+          const highErrors = highErrorsByContent.get(c.id) ?? 0;
+
+          const dueReviewDays =
+            c.nextReviewAt && !Number.isNaN(new Date(c.nextReviewAt).getTime())
+              ? Math.floor(
+                  (nowMs - new Date(c.nextReviewAt).getTime()) /
+                    (1000 * 60 * 60 * 24),
+                )
+              : null;
 
           if (c.markedForReview || c.status === 'revisao') {
             suggestions.push({
@@ -338,6 +386,17 @@ export function getReviewSuggestions(
               levelTitle: level.title,
               content: c,
               reason: 'Marcado para revisão ativa',
+              urgency: 'alta',
+            });
+          } else if (dueReviewDays !== null && dueReviewDays >= 0) {
+            suggestions.push({
+              discipline: d,
+              levelTitle: level.title,
+              content: c,
+              reason:
+                dueReviewDays === 0
+                  ? 'Revisão espaçada agendada para hoje'
+                  : `Revisão espaçada atrasada há ${dueReviewDays} ${dueReviewDays === 1 ? 'dia' : 'dias'}`,
               urgency: 'alta',
             });
           } else if (highErrors > 0) {

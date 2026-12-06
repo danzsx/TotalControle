@@ -141,7 +141,9 @@ export const CardsView: React.FC = () => {
             </div>
             <div className="h-2 rounded-full bg-[#F3F4F6] overflow-hidden">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-[#F59E0B] via-[#D97706] to-[#B45309] transition-all duration-500"
+                className={`h-full rounded-full bg-gradient-to-r ${
+                  activeTheme?.accentGradient ?? 'from-[#F59E0B] via-[#D97706] to-[#B45309]'
+                } transition-all duration-500`}
                 style={{ width: `${completionPct}%` }}
               />
             </div>

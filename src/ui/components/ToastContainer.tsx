@@ -14,10 +14,17 @@ export const ToastContainer: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm">
+    <div
+      className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm"
+      role="region"
+      aria-label="Notificações"
+      aria-live="polite"
+      aria-atomic="false"
+    >
       {toasts.map((t) => (
         <div
           key={t.id}
+          role={t.tone === 'error' ? 'alert' : 'status'}
           className={`flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border backdrop-blur-md shadow-[0_10px_30px_rgba(17,24,39,0.08)] text-sm font-medium ${toneStyles[t.tone]}`}
         >
           <span>{t.message}</span>

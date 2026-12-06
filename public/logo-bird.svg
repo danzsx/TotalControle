@@ -1,0 +1,36 @@
+<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EFF6FF" />
+      <stop offset="100%" stop-color="#DBEAFE" />
+    </linearGradient>
+    <linearGradient id="body" x1="16" y1="14" x2="48" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="55%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="wing" x1="18" y1="28" x2="38" y2="45" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" />
+      <stop offset="100%" stop-color="#60A5FA" />
+    </linearGradient>
+    <linearGradient id="beak" x1="46" y1="25" x2="56" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCD34D" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="url(#bg)" />
+  <rect x="2.5" y="2.5" width="59" height="59" rx="17.5" stroke="#BFDBFE" stroke-opacity="0.85" />
+  <ellipse cx="33" cy="51.5" rx="12.5" ry="2.6" fill="#2563EB" fill-opacity="0.14" />
+  <path d="M19.5 38.5L11.5 34.5C10.4 34 10.7 32.3 11.9 32.1L19.8 31.2L14 27.6C13.1 27 13.7 25.6 14.8 25.8L22.2 27.2L19.5 38.5Z" fill="#2563EB" />
+  <path d="M32.5 17.5C32.2 13.2 35.8 10.8 38.4 12.2C36.8 13.3 36.4 15.2 36.8 17.2C38.4 14.5 41.8 13.9 43 15.7C41 16.5 39.8 18 39.2 19.6L32.5 17.5Z" fill="#38BDF8" />
+  <path d="M17.5 34.8C17.5 23.6 25.8 16.2 35.8 16.2C44.5 16.2 49.8 21.8 49.8 29.5C49.8 40.6 41.2 49 29.8 49C22.4 49 17.5 43.2 17.5 34.8Z" fill="url(#body)" />
+  <path d="M27.2 46.8C35.8 47.6 45.6 42.2 47.6 33.4C44.4 35.8 39.8 37.2 35.2 37.2C29.4 37.2 25.4 41.2 27.2 46.8Z" fill="#E0F2FE" fill-opacity="0.92" />
+  <path d="M21.2 32.6C21.2 28.4 25.2 26.2 29.8 27.2C34.2 28.1 37.4 31.8 36.8 36C36.2 40.1 31.2 42 26.4 40.6C22.8 39.5 21.2 36.2 21.2 32.6Z" fill="url(#wing)" />
+  <path d="M24.2 31.2C26.4 29.6 30.2 29.8 32.8 31.8" stroke="#E0F2FE" stroke-width="1.6" stroke-linecap="round" stroke-opacity="0.75" />
+  <path d="M48.2 25.6L55.2 27.6C56.1 27.9 56.1 29.1 55.2 29.5L48.4 31.4C47.5 29.5 47.5 27.4 48.2 25.6Z" fill="url(#beak)" />
+  <path d="M48.5 28.8L53.8 28.6" stroke="#B45309" stroke-width="1.1" stroke-linecap="round" stroke-opacity="0.55" />
+  <ellipse cx="44.2" cy="30.6" rx="2.6" ry="1.6" fill="#FDA4AF" fill-opacity="0.6" />
+  <circle cx="42.2" cy="25.2" r="2.8" fill="#0F172A" />
+  <circle cx="43.1" cy="24.2" r="1.05" fill="#FFFFFF" />
+  <circle cx="41.2" cy="26.1" r="0.45" fill="#FFFFFF" fill-opacity="0.85" />
+</svg>

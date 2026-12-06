@@ -61,6 +61,7 @@ export const StatsView: React.FC = () => {
     allErrors,
     cycleState,
     totalCompletedCycles,
+    weeklyGoalMinutes,
     setActiveTab,
   } = useApp();
   const [scope, setScope] = useState<'exam' | 'all'>('exam');
@@ -562,8 +563,26 @@ export const StatsView: React.FC = () => {
             {formatMinutes(week.thisWeekMinutes)}
           </p>
           <p className="text-[11.5px] text-[#6B7280] mt-1 tabular-nums">
-            {week.activeDaysThisWeek} de 7 dias ativos na semana
+            {weeklyGoalMinutes > 0
+              ? `Meta: ${formatMinutes(weeklyGoalMinutes)} (${Math.min(
+                  100,
+                  Math.round((week.thisWeekMinutes / weeklyGoalMinutes) * 100),
+                )}%)`
+              : `${week.activeDaysThisWeek} de 7 dias ativos na semana`}
           </p>
+          {weeklyGoalMinutes > 0 && (
+            <div className="mt-2 h-1.5 rounded-full bg-[#F3F4F6] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#10B981] transition-all duration-500"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((week.thisWeekMinutes / weeklyGoalMinutes) * 100),
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
         </div>
 
         <div className="rounded-[24px] bg-white border border-[#EAE9E4] p-5 shadow-[0_4px_20px_rgba(30,36,48,0.03)]">
@@ -637,34 +656,36 @@ export const StatsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-stretch gap-2">
-            <div className="flex flex-col justify-between py-1 text-[10px] text-[#9CA3AF] shrink-0">
-              <span>Seg</span>
-              <span>Qua</span>
-              <span>Sex</span>
-              <span>Dom</span>
-            </div>
+          <div className="overflow-x-auto pb-1">
+            <div className="flex items-stretch gap-2 min-w-[480px]">
+              <div className="flex flex-col justify-between py-1 text-[10px] text-[#9CA3AF] shrink-0">
+                <span>Seg</span>
+                <span>Qua</span>
+                <span>Sex</span>
+                <span>Dom</span>
+              </div>
 
-            <div className="flex-1 grid grid-cols-16 gap-1.5">
-              {heatmap.columns.map((col, cIdx) => (
-                <div key={cIdx} className="grid grid-rows-7 gap-1.5">
-                  {col.map((cell) => (
-                    <div
-                      key={cell.dateKey}
-                      onMouseEnter={() => setHoveredHeatCell(cell)}
-                      onMouseLeave={() => setHoveredHeatCell(null)}
-                      className={`w-full aspect-square rounded-[4px] transition-transform hover:scale-110 ${
-                        cell.isFuture
-                          ? 'bg-[#F9FAFB] opacity-40'
-                          : HEATMAP_COLORS[cell.level]
-                      }`}
-                      title={`${cell.label}: ${
-                        cell.minutes > 0 ? formatMinutes(cell.minutes) : '0 min'
-                      }`}
-                    />
-                  ))}
-                </div>
-              ))}
+              <div className="flex-1 grid grid-cols-16 gap-1.5">
+                {heatmap.columns.map((col, cIdx) => (
+                  <div key={cIdx} className="grid grid-rows-7 gap-1.5">
+                    {col.map((cell) => (
+                      <div
+                        key={cell.dateKey}
+                        onMouseEnter={() => setHoveredHeatCell(cell)}
+                        onMouseLeave={() => setHoveredHeatCell(null)}
+                        className={`w-full aspect-square rounded-[4px] transition-transform hover:scale-110 ${
+                          cell.isFuture
+                            ? 'bg-[#F9FAFB] opacity-40'
+                            : HEATMAP_COLORS[cell.level]
+                        }`}
+                        title={`${cell.label}: ${
+                          cell.minutes > 0 ? formatMinutes(cell.minutes) : '0 min'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </section>
@@ -715,12 +736,13 @@ export const StatsView: React.FC = () => {
             </div>
           </div>
 
-          {/* Origem do estudo: Ciclo vs Trilha */}
+          {/* Origem do estudo: Ciclo vs Trilha vs Livre */}
           <div className="pt-4 border-t border-[#F3F4F6]">
             <div className="flex items-center justify-between text-[12px] mb-2">
               <span className="font-medium text-[#6B7280]">Origem das horas</span>
               <span className="text-[11px] text-[#6B7280] tabular-nums">
                 Ciclo {origin.cyclePercent}% · Trilha {origin.trailPercent}%
+                {origin.freePercent > 0 ? ` · Livre ${origin.freePercent}%` : ''}
               </span>
             </div>
             <div className="h-2.5 rounded-full bg-[#F3F4F6] overflow-hidden flex">
@@ -736,6 +758,13 @@ export const StatsView: React.FC = () => {
                   className="h-full bg-[#34D399]"
                   style={{ width: `${origin.trailPercent}%` }}
                   title={`Trilha: ${formatMinutes(origin.trailMinutes)}`}
+                />
+              )}
+              {origin.freePercent > 0 && (
+                <div
+                  className="h-full bg-[#A78BFA]"
+                  style={{ width: `${origin.freePercent}%` }}
+                  title={`Livre: ${formatMinutes(origin.freeMinutes)}`}
                 />
               )}
             </div>
@@ -842,16 +871,16 @@ export const StatsView: React.FC = () => {
             {insights.map((ins) => {
               const style =
                 ins.tone === 'positive'
-                  ? 'bg-[#ECFDF3]/70 border-[#BBF7D0]/80'
+                  ? 'bg-[#ECFDF3]/70 border-[#BBF7D0]/80 dark:bg-emerald-500/[0.08] dark:border-emerald-400/20'
                   : ins.tone === 'focus'
-                    ? 'bg-[#EFF6FF]/60 border-[#BFDBFE]/80'
-                    : 'bg-[#F7F7F5] border-[#EAE9E4]';
+                    ? 'bg-[#EFF6FF]/60 border-[#BFDBFE]/80 dark:bg-sky-500/[0.08] dark:border-sky-400/20'
+                    : 'bg-[#F7F7F5] border-[#EAE9E4] dark:bg-[#11141A] dark:border-white/[0.08]';
               const tagStyle =
                 ins.tone === 'positive'
-                  ? 'bg-white text-[#15803D]'
+                  ? 'bg-white text-[#15803D] dark:bg-emerald-500/15 dark:text-emerald-300'
                   : ins.tone === 'focus'
-                    ? 'bg-white text-[#1D4ED8]'
-                    : 'bg-white text-[#4B5563]';
+                    ? 'bg-white text-[#1D4ED8] dark:bg-sky-500/15 dark:text-sky-300'
+                    : 'bg-white text-[#4B5563] dark:bg-white/[0.08] dark:text-[#CBD5E1]';
 
               return (
                 <div
@@ -863,10 +892,10 @@ export const StatsView: React.FC = () => {
                   >
                     {ins.tag}
                   </span>
-                  <h4 className="text-[13.5px] font-semibold text-[#111827] leading-snug">
+                  <h4 className="text-[13.5px] font-semibold text-[#111827] dark:text-[#ECEEF2] leading-snug">
                     {ins.title}
                   </h4>
-                  <p className="text-[12px] text-[#4B5563] mt-1 leading-relaxed">
+                  <p className="text-[12px] text-[#4B5563] dark:text-[#A3AAB7] mt-1 leading-relaxed">
                     {ins.description}
                   </p>
                 </div>
@@ -896,8 +925,8 @@ export const StatsView: React.FC = () => {
               key={m.id}
               className={`rounded-2xl p-4 border transition-all ${
                 m.unlocked
-                  ? 'bg-[#F8FAFC] border-[#BFDBFE]/80 shadow-[0_4px_16px_rgba(37,99,235,0.04)]'
-                  : 'bg-[#FAFAF8] border-[#EAE9E4]'
+                  ? 'bg-[#F8FAFC] border-[#BFDBFE]/80 shadow-[0_4px_16px_rgba(37,99,235,0.04)] dark:bg-sky-500/[0.08] dark:border-sky-400/25 dark:shadow-none'
+                  : 'bg-[#FAFAF8] border-[#EAE9E4] dark:bg-[#11141A] dark:border-white/[0.07]'
               }`}
             >
               <div className="flex items-center justify-between gap-2 mb-2">

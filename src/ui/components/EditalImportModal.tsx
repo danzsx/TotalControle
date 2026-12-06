@@ -9,11 +9,13 @@ import {
   Layers,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
 import { DISCIPLINE_THEMES } from '../../domain/constants';
 import {
+  formatEditalToStandard,
   parseEditalText,
   type ParsedDisciplineDraft,
 } from '../../domain/editalParser';
@@ -25,26 +27,27 @@ interface EditalImportModalProps {
   defaultIncludeInCycle?: boolean;
 }
 
-const SAMPLE_EDITAL_TEXT = `CONHECIMENTOS BÁSICOS
+const SAMPLE_EDITAL_TEXT = `# Língua Portuguesa
+## Interpretação e Textualidade
+- Compreensão e interpretação de textos de gêneros variados
+- Reconhecimento de tipos e gêneros textuais
+- Mecanismos de coesão textual: referenciação, substituição, repetição e conectores
+## Gramática Aplicada
+- Ortografia oficial e acentuação gráfica
+- Emprego de tempos e modos verbais; concordância verbal e nominal; regência e crase
 
-LÍNGUA PORTUGUESA
-1. Compreensão e interpretação de textos de gêneros variados.
-2. Reconhecimento de tipos e gêneros textuais.
-3. Domínio da ortografia oficial e acentuação gráfica.
-4. Domínio dos mecanismos de coesão textual: emprego de elementos de referenciação, substituição e repetição, conectores e sequenciação.
-5. Emprego de tempos e modos verbais; concordância verbal e nominal; regência verbal e nominal; crase.
+# Raciocínio Lógico
+## Lógica Proposicional e Quantitativa
+- Estruturas lógicas e lógica de argumentação: analogias, inferências e deduções
+- Lógica sentencial: proposições, tabelas-verdade, equivalências e leis de De Morgan
+- Princípios de contagem, análise combinatória e probabilidade
 
-RACIOCÍNIO LÓGICO
-1. Estruturas lógicas e lógica de argumentação: analogias, inferências, deduções e conclusões.
-2. Lógica sentencial (proposicional): proposições simples e compostas, tabelas-verdade, equivalências e leis de De Morgan.
-3. Princípios de contagem, análise combinatória e probabilidade.
-
-CONHECIMENTOS ESPECÍFICOS
-
-DIREITO ADMINISTRATIVO
-1. Estado, governo e administração pública: conceitos, elementos, poderes e organização.
-2. Ato administrativo: conceito, requisitos, atributos, classificação e espécies.
-3. Licitações e contratos administrativos (Lei nº 14.133/2021): princípios, modalidades e dispensa.`;
+# Direito Administrativo
+## Organização e Atos
+- Estado, governo e administração pública: conceitos, elementos, poderes e organização
+- Ato administrativo: conceito, requisitos, atributos, classificação e espécies
+## Licitações e Contratos
+- Licitações e contratos administrativos (Lei nº 14.133/2021): princípios, modalidades e dispensa`;
 
 export const EditalImportModal: React.FC<EditalImportModalProps> = ({
   open,
@@ -58,6 +61,7 @@ export const EditalImportModal: React.FC<EditalImportModalProps> = ({
   const [defaultDisciplineName, setDefaultDisciplineName] = useState('');
   const [includeInCycle, setIncludeInCycle] = useState(defaultIncludeInCycle);
   const [drafts, setDrafts] = useState<ParsedDisciplineDraft[]>([]);
+  const [errors, setErrors] = useState<string[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [expandedDiscIds, setExpandedDiscIds] = useState<Record<string, boolean>>({});
   const [isImporting, setIsImporting] = useState(false);
@@ -75,17 +79,28 @@ export const EditalImportModal: React.FC<EditalImportModalProps> = ({
   const handleAnalyze = () => {
     const result = parseEditalText(rawText, {
       defaultDisciplineName: defaultDisciplineName.trim() || undefined,
+      requireDisciplineHeader: !defaultDisciplineName.trim(),
     });
     setDrafts(result.disciplines);
+    setErrors(result.errors);
     setWarnings(result.warnings);
     const expanded: Record<string, boolean> = {};
     if (result.disciplines[0]) {
       expanded[result.disciplines[0].id] = true;
     }
     setExpandedDiscIds(expanded);
-    if (result.disciplines.length > 0) {
+    if (result.errors.length === 0 && result.disciplines.length > 0) {
       setStep('preview');
     }
+  };
+
+  const handleStandardize = () => {
+    const { text, result } = formatEditalToStandard(rawText, {
+      defaultDisciplineName: defaultDisciplineName.trim() || undefined,
+    });
+    setRawText(text);
+    setErrors(result.errors);
+    setWarnings(result.warnings);
   };
 
   const selectedDrafts = useMemo(
@@ -117,6 +132,7 @@ export const EditalImportModal: React.FC<EditalImportModalProps> = ({
       setRawText('');
       setDefaultDisciplineName('');
       setDrafts([]);
+      setErrors([]);
       setWarnings([]);
       setStep('input');
       onClose();
@@ -197,25 +213,67 @@ export const EditalImportModal: React.FC<EditalImportModalProps> = ({
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {step === 'input' ? (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[#4B5563]">
-                  Cole abaixo o texto copiado do PDF ou página do edital:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setRawText(SAMPLE_EDITAL_TEXT)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F3EEFF] text-[#5B21B6] text-xs font-medium hover:bg-[#EDE9FE] transition cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  Carregar exemplo de edital
-                </button>
+              {/* Guia de formato padronizado */}
+              <div className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] p-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1E293B]">
+                    Formato padrão recomendado (evita erros de identificação)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!rawText.trim()}
+                      onClick={handleStandardize}
+                      title="Converter texto colado de PDF para o formato padrão (# / ## / -)"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#CBD5E1] text-[#334155] text-xs font-medium hover:bg-[#F1F5F9] disabled:opacity-45 disabled:cursor-not-allowed transition cursor-pointer"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-[#7C3AED]" />
+                      Padronizar texto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRawText(SAMPLE_EDITAL_TEXT);
+                        setErrors([]);
+                        setWarnings([]);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F3EEFF] text-[#5B21B6] text-xs font-medium hover:bg-[#EDE9FE] transition cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      Carregar exemplo padrão
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[#475569]">
+                  <span>
+                    <code className="px-1.5 py-0.5 rounded bg-white border border-[#E2E8F0] font-mono text-[#5B21B6]">
+                      # Disciplina
+                    </code>{' '}
+                    define a matéria
+                  </span>
+                  <span>
+                    <code className="px-1.5 py-0.5 rounded bg-white border border-[#E2E8F0] font-mono text-[#1D4ED8]">
+                      ## Módulo
+                    </code>{' '}
+                    agrupa tópicos (opcional)
+                  </span>
+                  <span>
+                    <code className="px-1.5 py-0.5 rounded bg-white border border-[#E2E8F0] font-mono text-[#047857]">
+                      - Tópico
+                    </code>{' '}
+                    ou <code className="px-1 py-0.5 rounded bg-white border border-[#E2E8F0] font-mono">1. Tópico</code> define cada assunto
+                  </span>
+                </div>
               </div>
 
               <textarea
                 value={rawText}
-                onChange={(e) => setRawText(e.target.value)}
+                onChange={(e) => {
+                  setRawText(e.target.value);
+                  if (errors.length > 0) setErrors([]);
+                }}
                 rows={12}
-                placeholder={`Exemplo:\nLÍNGUA PORTUGUESA\n1. Compreensão e interpretação de textos.\n2. Ortografia oficial e acentuação.\n\nDIREITO CONSTITUCIONAL\n1. Princípios fundamentais.\n2. Direitos e garantias fundamentais.`}
+                placeholder={`# Língua Portuguesa\n## Interpretação e Gramática\n- Compreensão e interpretação de textos\n- Ortografia oficial e acentuação gráfica\n\n# Direito Constitucional\n- Princípios fundamentais\n- Direitos e garantias fundamentais`}
                 className="w-full px-4 py-3 rounded-2xl text-sm input-ambient font-sans leading-relaxed resize-y min-h-[240px]"
               />
 
@@ -227,8 +285,11 @@ export const EditalImportModal: React.FC<EditalImportModalProps> = ({
                   <input
                     type="text"
                     value={defaultDisciplineName}
-                    onChange={(e) => setDefaultDisciplineName(e.target.value)}
-                    placeholder="Usado se você colar tópicos sem título"
+                    onChange={(e) => {
+                      setDefaultDisciplineName(e.target.value);
+                      if (errors.length > 0) setErrors([]);
+                    }}
+                    placeholder="Usado se você colar tópicos sem # Disciplina"
                     className="w-full px-3.5 py-2 rounded-xl text-sm input-ambient"
                   />
                 </div>
@@ -245,7 +306,19 @@ export const EditalImportModal: React.FC<EditalImportModalProps> = ({
                 </label>
               </div>
 
-              {warnings.length > 0 && drafts.length === 0 && (
+              {errors.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+                  <div className="space-y-1">
+                    <p className="font-semibold">Corrija antes de continuar:</p>
+                    {errors.map((err, idx) => (
+                      <p key={idx}>• {err}</p>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {warnings.length > 0 && (
                 <div className="p-3.5 rounded-2xl bg-[#FEF9EC] border border-[#FDE68A] text-xs text-[#92400E] flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div className="space-y-1">
@@ -483,7 +556,11 @@ export const EditalImportModal: React.FC<EditalImportModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={selectedDrafts.length === 0 || isImporting}
+                  disabled={
+                    selectedDrafts.length === 0 ||
+                    totalSelectedTopics === 0 ||
+                    isImporting
+                  }
                   onClick={handleConfirmImport}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm transition cursor-pointer"
                 >

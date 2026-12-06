@@ -12,6 +12,7 @@ import {
 } from '../../domain/backupMigration';
 import { computePlan, planSignature } from '../../domain/distribution';
 import { formatMinutes } from '../../domain/explain';
+import { computeNextReviewIso } from '../../domain/mastery';
 import {
   createDefaultExam,
   createStarterDisciplines,
@@ -37,9 +38,26 @@ import type {
   Result,
   SessionRecord,
   SessionStatus,
+  StudySessionOrigin,
   TrailLevel,
   TrailModule,
 } from '../../domain/types';
+
+function normalizeSessionOrigin(raw: unknown): StudySessionOrigin {
+  if (raw === 'trilha' || raw === 'livre') return raw;
+  return 'ciclo';
+}
+
+function safeJsonParse<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined) return fallback;
+  const text = String(raw).trim();
+  if (!text) return fallback;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return fallback;
+  }
+}
 import type { StorageBackend } from '../desktop/bridge';
 import type { SyncStatusSummary } from '../sync/syncProvider';
 import { SqliteDatabase } from './database';
@@ -57,6 +75,8 @@ export interface LoadedState {
   errors: ErrorRecord[];
   operationLogs: OperationLog[];
   syncSummary: SyncStatusSummary;
+  disciplineExamMap: Record<string, string>;
+  needsPersist?: boolean;
 }
 
 export class UnifiedRepository {
@@ -122,6 +142,23 @@ export class UnifiedRepository {
       this.db.run(
         `ALTER TABLE disciplines ADD COLUMN exam_id TEXT NOT NULL DEFAULT '${DEFAULT_EXAM_ID}'`,
       );
+    }
+    if (discCols.length > 0 && !discCols.some((c) => c.name === 'archived_at')) {
+      this.db.run('ALTER TABLE disciplines ADD COLUMN archived_at TEXT');
+    }
+
+    const contentCols = this.db.all<{ name: string }>(
+      'PRAGMA table_info(contents)',
+    );
+    if (contentCols.length > 0 && !contentCols.some((c) => c.name === 'next_review_at')) {
+      this.db.run('ALTER TABLE contents ADD COLUMN next_review_at TEXT');
+    }
+
+    const errorCols = this.db.all<{ name: string }>(
+      'PRAGMA table_info(error_records)',
+    );
+    if (errorCols.length > 0 && !errorCols.some((c) => c.name === 'next_review_at')) {
+      this.db.run('ALTER TABLE error_records ADD COLUMN next_review_at TEXT');
     }
 
     const versionRow = this.db.get<{ value: string }>(
@@ -286,13 +323,54 @@ export class UnifiedRepository {
     await this.persist();
   }
 
+  getCardsEnabled(): boolean {
+    const raw = this.getMeta('cards_enabled', '');
+    if (raw === 'false') return false;
+    return true;
+  }
+
+  hasCardsEnabledMeta(): boolean {
+    return this.getMeta('cards_enabled', '') !== '';
+  }
+
+  async setCardsEnabled(enabled: boolean): Promise<void> {
+    this.setMeta('cards_enabled', enabled ? 'true' : 'false');
+    await this.persist();
+  }
+
+  getWeeklyGoalMinutes(): number {
+    const raw = Number(this.getMeta('weekly_goal_minutes', '0'));
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+  }
+
+  async setWeeklyGoalMinutes(minutes: number): Promise<void> {
+    const clamped = Math.max(0, Math.min(10080, Math.round(minutes || 0)));
+    this.setMeta('weekly_goal_minutes', String(clamped));
+    await this.persist();
+  }
+
   private queueOutbox(
     tableName: string,
     recordId: string,
     operation: 'upsert' | 'delete',
     payload: unknown,
   ): void {
-    // Compacta outbox pendente: mantém apenas o estado mais recente por (tabela, registro)
+    // Compacta outbox pendente: mantém apenas o ponteiro mais recente por (tabela, registro)
+    // evitando duplicar árvores inteiras de disciplinas em memória/disco no modo offline.
+    const compactPayload =
+      payload && typeof payload === 'object'
+        ? {
+            id: recordId,
+            updatedAt:
+              'updatedAt' in payload
+                ? (payload as { updatedAt?: unknown }).updatedAt ?? null
+                : null,
+            deletedAt:
+              'deletedAt' in payload
+                ? (payload as { deletedAt?: unknown }).deletedAt ?? null
+                : null,
+          }
+        : { id: recordId };
     this.db.run(
       'DELETE FROM sync_outbox WHERE table_name = ? AND record_id = ? AND synced_at IS NULL',
       [tableName, recordId],
@@ -304,7 +382,7 @@ export class UnifiedRepository {
         tableName,
         recordId,
         operation,
-        JSON.stringify(payload),
+        JSON.stringify(compactPayload),
         new Date().toISOString(),
       ],
     );
@@ -335,6 +413,13 @@ export class UnifiedRepository {
         input.metadata ? JSON.stringify(input.metadata) : null,
         input.timestamp ?? new Date().toISOString(),
       ],
+    );
+    // Retenção automática: mantém no máximo 1.000 registros mais recentes para evitar crescimento ilimitado do banco WASM
+    this.db.run(
+      `DELETE FROM operation_logs
+       WHERE id NOT IN (
+         SELECT id FROM operation_logs ORDER BY timestamp DESC LIMIT 1000
+       )`,
     );
   }
 
@@ -445,8 +530,8 @@ export class UnifiedRepository {
   private upsertContentRow(c: ContentNode): void {
     this.db.run(
       `INSERT INTO contents
-        (id, discipline_id, level_id, module_id, title, description, edital_ref, sort_order, status, checklist_json, completed_at, exercises_done, exercises_correct, difficulty, marked_for_review, review_count, last_studied_at, notes, difficulties, history_json, created_at, updated_at, deleted_at, sync_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, discipline_id, level_id, module_id, title, description, edital_ref, sort_order, status, checklist_json, completed_at, exercises_done, exercises_correct, difficulty, marked_for_review, review_count, last_studied_at, next_review_at, notes, difficulties, history_json, created_at, updated_at, deleted_at, sync_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
         discipline_id = excluded.discipline_id,
         level_id = excluded.level_id,
@@ -464,6 +549,7 @@ export class UnifiedRepository {
         marked_for_review = excluded.marked_for_review,
         review_count = excluded.review_count,
         last_studied_at = excluded.last_studied_at,
+        next_review_at = excluded.next_review_at,
         notes = excluded.notes,
         difficulties = excluded.difficulties,
         history_json = excluded.history_json,
@@ -488,6 +574,7 @@ export class UnifiedRepository {
         c.markedForReview ? 1 : 0,
         c.reviewCount,
         c.lastStudiedAt,
+        c.nextReviewAt ?? null,
         c.notes,
         c.difficulties,
         JSON.stringify(c.history),
@@ -541,9 +628,17 @@ export class UnifiedRepository {
       meta.activeExamId = exams[0]?.id ?? null;
     }
 
-    const discRows = this.db.all<Record<string, unknown>>(
+    const allNonDeletedDiscRows = this.db.all<Record<string, unknown>>(
       'SELECT * FROM disciplines WHERE deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC',
     );
+    const nonDeletedDiscIdSet = new Set(
+      allNonDeletedDiscRows.map((r) => String(r.id)),
+    );
+    const disciplineExamMap: Record<string, string> = {};
+    for (const r of allNonDeletedDiscRows) {
+      disciplineExamMap[String(r.id)] = String(r.exam_id || DEFAULT_EXAM_ID);
+    }
+    const discRows = allNonDeletedDiscRows.filter((r) => !r.archived_at);
     const levelRows = this.db.all<Record<string, unknown>>(
       'SELECT * FROM trail_levels ORDER BY sort_order ASC',
     );
@@ -568,7 +663,7 @@ export class UnifiedRepository {
         editalRef: r.edital_ref ? String(r.edital_ref) : undefined,
         sortOrder: Number(r.sort_order),
         status: r.status as ContentNode['status'],
-        checklist: JSON.parse(String(r.checklist_json || '[]')),
+        checklist: safeJsonParse(r.checklist_json, []),
         completedAt: r.completed_at ? String(r.completed_at) : null,
         exercisesDone: Number(r.exercises_done),
         exercisesCorrect: Number(r.exercises_correct),
@@ -576,9 +671,10 @@ export class UnifiedRepository {
         markedForReview: Boolean(r.marked_for_review),
         reviewCount: Number(r.review_count),
         lastStudiedAt: r.last_studied_at ? String(r.last_studied_at) : null,
+        nextReviewAt: r.next_review_at ? String(r.next_review_at) : null,
         notes: String(r.notes ?? ''),
         difficulties: String(r.difficulties ?? ''),
-        history: JSON.parse(String(r.history_json || '[]')),
+        history: safeJsonParse(r.history_json, []),
         createdAt: String(r.created_at),
         updatedAt: String(r.updated_at),
         deletedAt: null,
@@ -681,9 +777,10 @@ export class UnifiedRepository {
       string,
       { plan: CyclePlan | null; position: number; cycleNumber: number; completedCycles: number }
     >();
+    let needsPersist = false;
     for (const r of examStRows) {
       examStMap.set(String(r.exam_id), {
-        plan: r.plan_json ? JSON.parse(String(r.plan_json)) : null,
+        plan: safeJsonParse<CyclePlan | null>(r.plan_json, null),
         position: Number(r.position ?? 0),
         cycleNumber: Number(r.cycle_number ?? 1),
         completedCycles: Number(r.completed_cycles ?? 0),
@@ -715,6 +812,7 @@ export class UnifiedRepository {
            ON CONFLICT(exam_id) DO UPDATE SET plan_json = excluded.plan_json, position = excluded.position`,
           [exam.id, JSON.stringify(plan), position, cycleNumber, completedCycles],
         );
+        needsPersist = true;
       }
 
       examCycles[exam.id] = {
@@ -742,9 +840,10 @@ export class UnifiedRepository {
     const actRow = this.db.get<{ session_json: string | null }>(
       'SELECT session_json FROM active_session WHERE id = 1',
     );
-    let activeSession: ActiveSession | null = actRow?.session_json
-      ? JSON.parse(actRow.session_json)
-      : null;
+    let activeSession: ActiveSession | null = safeJsonParse<ActiveSession | null>(
+      actRow?.session_json,
+      null,
+    );
     let sessionRestore: RestoreResult | null = null;
     if (activeSession) {
       sessionRestore = restoreSession(activeSession, nowMs);
@@ -754,6 +853,7 @@ export class UnifiedRepository {
           'UPDATE active_session SET session_json = ? WHERE id = 1',
           [JSON.stringify(activeSession)],
         );
+        needsPersist = true;
       }
     }
 
@@ -773,10 +873,10 @@ export class UnifiedRepository {
       'SELECT * FROM study_sessions ORDER BY ended_at DESC',
     );
     const sessions: SessionRecord[] = sessRows
-      .filter((r) => activeDiscIdSet.has(String(r.discipline_id)))
+      .filter((r) => nonDeletedDiscIdSet.has(String(r.discipline_id)))
       .map((r) => ({
         id: String(r.id),
-        origin: r.origin === 'trilha' ? 'trilha' : 'ciclo',
+        origin: normalizeSessionOrigin(r.origin),
         disciplineId: String(r.discipline_id),
         disciplineName: String(r.discipline_name),
         disciplineTheme: r.discipline_theme as SessionRecord['disciplineTheme'],
@@ -834,11 +934,10 @@ export class UnifiedRepository {
           prevention: String(r.prevention ?? ''),
           priority: r.priority as PriorityLevel,
           origin: r.origin as ErrorOrigin,
-          referenceQuestion: r.reference_question_json
-            ? JSON.parse(String(r.reference_question_json))
-            : undefined,
+          referenceQuestion: safeJsonParse(r.reference_question_json, undefined),
           registrationDate: String(r.registration_date),
           overcomeAt: r.overcome_at ? String(r.overcome_at) : null,
+          nextReviewAt: r.next_review_at ? String(r.next_review_at) : null,
           reviewHistory: reviewsByError.get(id) ?? [],
           createdAt: String(r.created_at),
           updatedAt: String(r.updated_at),
@@ -886,6 +985,8 @@ export class UnifiedRepository {
       errors,
       operationLogs,
       syncSummary,
+      disciplineExamMap,
+      needsPersist,
     };
   }
 
@@ -1018,6 +1119,67 @@ export class UnifiedRepository {
     await this.persist();
   }
 
+  async saveDisciplinesBatch(
+    disciplinesList: Discipline[],
+    options?: {
+      activeDisciplineId?: string | null;
+      summaryBuilder?: (discipline: Discipline) => string;
+    },
+  ): Promise<void> {
+    if (disciplinesList.length === 0) return;
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      for (const discipline of disciplinesList) {
+        const updated: Discipline = {
+          ...discipline,
+          updatedAt: now,
+          syncStatus: 'pending',
+        };
+        this.insertDisciplineTree(updated);
+        this.queueOutbox('disciplines', updated.id, 'upsert', updated);
+        this.appendOperationLog({
+          entityType: 'discipline',
+          entityId: updated.id,
+          disciplineId: updated.id,
+          contentId: null,
+          action: 'salvar_disciplina',
+          summary: options?.summaryBuilder
+            ? options.summaryBuilder(updated)
+            : `Disciplina "${updated.name}" adicionada.`,
+          timestamp: now,
+        });
+      }
+      if (options?.activeDisciplineId) {
+        this.setMeta('active_discipline_id', options.activeDisciplineId);
+      }
+    });
+    await this.persist();
+  }
+
+  async archiveDiscipline(disciplineId: string, name: string): Promise<void> {
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db.run(
+        'UPDATE disciplines SET archived_at = ?, in_cycle = 0, updated_at = ?, sync_status = ? WHERE id = ?',
+        [now, now, 'pending', disciplineId],
+      );
+      this.queueOutbox('disciplines', disciplineId, 'upsert', {
+        id: disciplineId,
+        updatedAt: now,
+      });
+      this.appendOperationLog({
+        entityType: 'discipline',
+        entityId: disciplineId,
+        disciplineId,
+        contentId: null,
+        action: 'arquivar_disciplina',
+        summary: `Disciplina "${name}" arquivada (histórico de horas preservado).`,
+        timestamp: now,
+      });
+    });
+    await this.persist();
+  }
+
   async deleteDiscipline(disciplineId: string, name: string): Promise<void> {
     const now = new Date().toISOString();
     this.db.transaction(() => {
@@ -1078,6 +1240,10 @@ export class UnifiedRepository {
   async deleteContentNode(content: ContentNode): Promise<void> {
     const now = new Date().toISOString();
     this.db.transaction(() => {
+      this.db.run(
+        'UPDATE error_records SET deleted_at = ?, updated_at = ?, sync_status = ? WHERE content_id = ? AND deleted_at IS NULL',
+        [now, now, 'pending', content.id],
+      );
       this.db.run(
         'UPDATE contents SET deleted_at = ?, updated_at = ?, sync_status = ? WHERE id = ?',
         [now, now, 'pending', content.id],
@@ -1175,7 +1341,7 @@ export class UnifiedRepository {
     examId?: string;
   }): Promise<void> {
     const { record, nextCycleState, linkedContent, examId } = input;
-    const origin = record.origin === 'trilha' ? 'trilha' : 'ciclo';
+    const origin = normalizeSessionOrigin(record.origin);
     const now = new Date().toISOString();
     this.db.transaction(() => {
       this.db.run(
@@ -1229,7 +1395,12 @@ export class UnifiedRepository {
       }
 
       if (linkedContent) {
-        const originLabel = origin === 'trilha' ? 'via Trilha' : 'via Ciclo';
+        const originLabel =
+          origin === 'trilha'
+            ? 'via Trilha'
+            : origin === 'livre'
+              ? 'em Estudo Livre'
+              : 'via Ciclo';
         const updatedContent: ContentNode = {
           ...linkedContent,
           status:
@@ -1266,7 +1437,80 @@ export class UnifiedRepository {
         summary:
           record.status === 'skipped'
             ? `Bloco de ${record.disciplineName} pulado (Ciclo #${record.cycleNumber}).`
-            : `Estudou ${formatMinutes(record.studiedMinutes)} de ${record.disciplineName}${record.contentTitle ? ` — ${record.contentTitle}` : ''} (${origin === 'trilha' ? 'Trilha' : 'Ciclo'}).`,
+            : `Estudou ${formatMinutes(record.studiedMinutes)} de ${record.disciplineName}${record.contentTitle ? ` — ${record.contentTitle}` : ''} (${origin === 'trilha' ? 'Trilha' : origin === 'livre' ? 'Livre' : 'Ciclo'}).`,
+        timestamp: now,
+      });
+    });
+    await this.persist();
+  }
+
+  async updateStudySession(
+    sessionId: string,
+    patch: { studiedMinutes: number; notes: string },
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    const safeMinutes = Math.max(1, Math.min(1440, Math.round(patch.studiedMinutes)));
+    const existing = this.db.get<{
+      discipline_id: string;
+      discipline_name: string;
+      planned_minutes: number;
+    }>(
+      'SELECT discipline_id, discipline_name, planned_minutes FROM study_sessions WHERE id = ?',
+      [sessionId],
+    );
+    if (!existing) return;
+    const nextStatus: SessionStatus =
+      safeMinutes >= Number(existing.planned_minutes) * 0.8
+        ? 'completed'
+        : 'partial';
+    this.db.transaction(() => {
+      this.db.run(
+        `UPDATE study_sessions
+         SET studied_minutes = ?, notes = ?, status = ?, updated_at = ?, sync_status = 'pending'
+         WHERE id = ?`,
+        [safeMinutes, patch.notes.trim(), nextStatus, now, sessionId],
+      );
+      this.queueOutbox('study_sessions', sessionId, 'upsert', {
+        id: sessionId,
+        updatedAt: now,
+      });
+      this.appendOperationLog({
+        entityType: 'session',
+        entityId: sessionId,
+        disciplineId: existing.discipline_id,
+        contentId: null,
+        action: 'editar_sessao',
+        summary: `Sessão de ${existing.discipline_name} ajustada para ${formatMinutes(safeMinutes)}.`,
+        timestamp: now,
+      });
+    });
+    await this.persist();
+  }
+
+  async deleteStudySession(sessionId: string): Promise<void> {
+    const now = new Date().toISOString();
+    const existing = this.db.get<{
+      discipline_id: string;
+      discipline_name: string;
+      studied_minutes: number;
+    }>(
+      'SELECT discipline_id, discipline_name, studied_minutes FROM study_sessions WHERE id = ?',
+      [sessionId],
+    );
+    if (!existing) return;
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM study_sessions WHERE id = ?', [sessionId]);
+      this.queueOutbox('study_sessions', sessionId, 'delete', {
+        id: sessionId,
+        deletedAt: now,
+      });
+      this.appendOperationLog({
+        entityType: 'session',
+        entityId: sessionId,
+        disciplineId: existing.discipline_id,
+        contentId: null,
+        action: 'excluir_sessao',
+        summary: `Sessão de ${existing.discipline_name} (${formatMinutes(Number(existing.studied_minutes))}) removida do histórico.`,
         timestamp: now,
       });
     });
@@ -1430,11 +1674,17 @@ export class UnifiedRepository {
       input.newPriority === 'superado'
         ? (input.error.overcomeAt ?? now)
         : null;
+    const nextReviewAt =
+      input.newPriority === 'superado'
+        ? null
+        : input.newPriority === 'alta'
+          ? computeNextReviewIso(1)
+          : computeNextReviewIso(input.error.reviewHistory.length + 2);
 
     this.db.transaction(() => {
       this.db.run(
-        'UPDATE error_records SET priority = ?, overcome_at = ?, updated_at = ?, sync_status = ? WHERE id = ?',
-        [input.newPriority, overcomeAt, now, 'pending', input.error.id],
+        'UPDATE error_records SET priority = ?, overcome_at = ?, next_review_at = ?, updated_at = ?, sync_status = ? WHERE id = ?',
+        [input.newPriority, overcomeAt, nextReviewAt, now, 'pending', input.error.id],
       );
       this.db.run(
         `INSERT INTO error_reviews
@@ -1524,29 +1774,87 @@ export class UnifiedRepository {
       errors: state.errors,
       operationLogs: state.operationLogs,
       unlockedCards: this.getUnlockedCardsMap(),
+      cardsEnabled: this.getCardsEnabled(),
+      weeklyGoalMinutes: this.getWeeklyGoalMinutes(),
     };
   }
 
   async restoreFromSqliteBytes(bytes: Uint8Array): Promise<Result<void>> {
+    if (!bytes || bytes.byteLength < 16) {
+      return {
+        ok: false,
+        error: 'O arquivo selecionado está vazio ou não é um banco SQLite válido.',
+      };
+    }
+
+    let candidate: SqliteDatabase | null = null;
     try {
-      const candidate = await SqliteDatabase.open(bytes);
-      // Valida que possui tabela básica do TotalControle
-      const check = candidate.get<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='disciplines'",
+      candidate = await SqliteDatabase.openRaw(bytes);
+
+      const integrity = candidate.get<{ integrity_check?: string }>(
+        'PRAGMA integrity_check',
       );
-      if (!check) {
+      if (integrity?.integrity_check && integrity.integrity_check !== 'ok') {
+        candidate.close();
+        return {
+          ok: false,
+          error: 'O arquivo SQLite selecionado falhou na verificação de integridade.',
+        };
+      }
+
+      const requiredTables = ['meta', 'disciplines', 'contents', 'study_sessions'];
+      const existingTables = new Set(
+        candidate
+          .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table'")
+          .map((t) => t.name),
+      );
+      const hasAllRequired = requiredTables.every((t) => existingTables.has(t));
+      if (!hasAllRequired) {
         candidate.close();
         return {
           ok: false,
           error: 'O arquivo SQLite selecionado não é um banco válido do TotalControle.',
         };
       }
+
+      const schemaRow = candidate.get<{ value: string }>(
+        "SELECT value FROM meta WHERE key = 'schema_version'",
+      );
+      if (!schemaRow || !Number.isFinite(Number(schemaRow.value))) {
+        candidate.close();
+        return {
+          ok: false,
+          error: 'O arquivo SQLite selecionado não contém metadados válidos do TotalControle.',
+        };
+      }
+
+      // Cria snapshot de segurança do banco atual antes de substituir
+      if (this.backend.createPreRestoreSnapshot) {
+        try {
+          await this.backend.createPreRestoreSnapshot(
+            this.db.exportBytes(),
+            'pre-restore-sqlite',
+          );
+        } catch {
+          // Não bloqueia restauração se snapshot auxiliar falhar
+        }
+      }
+
+      candidate.applySchema();
       this.db.close();
       this.db = candidate;
+      candidate = null;
       this.ensureInitialized();
       await this.persist();
       return { ok: true, value: undefined };
     } catch {
+      if (candidate) {
+        try {
+          candidate.close();
+        } catch {
+          // ok
+        }
+      }
       return {
         ok: false,
         error: 'Não foi possível ler o arquivo SQLite selecionado. Verifique se o arquivo está íntegro.',
@@ -1564,6 +1872,17 @@ export class UnifiedRepository {
         ok: false,
         error: 'Este arquivo não é um backup válido do TotalControle ou do Ciclo de Estudos.',
       };
+    }
+
+    if (mode === 'replace' && this.backend.createPreRestoreSnapshot) {
+      try {
+        await this.backend.createPreRestoreSnapshot(
+          this.db.exportBytes(),
+          'pre-restore-json',
+        );
+      } catch {
+        // Não bloqueia restauração se snapshot auxiliar falhar
+      }
     }
 
     const now = new Date().toISOString();
@@ -1595,6 +1914,12 @@ export class UnifiedRepository {
           this.setMeta('unlocked_cards_json', JSON.stringify(parsed.unlockedCards));
         } else {
           this.setMeta('unlocked_cards_json', '{}');
+        }
+        if (typeof parsed.cardsEnabled === 'boolean') {
+          this.setMeta('cards_enabled', parsed.cardsEnabled ? 'true' : 'false');
+        }
+        if (typeof parsed.weeklyGoalMinutes === 'number' && parsed.weeklyGoalMinutes >= 0) {
+          this.setMeta('weekly_goal_minutes', String(Math.round(parsed.weeklyGoalMinutes)));
         }
 
         const importedExams =
@@ -1717,8 +2042,37 @@ export class UnifiedRepository {
       const existingDiscs = this.db.all<{ id: string; exam_id: string; name: string }>(
         'SELECT id, exam_id, name FROM disciplines WHERE deleted_at IS NULL',
       );
+      const allKnownDiscIds = new Set(
+        this.db.all<{ id: string }>('SELECT id FROM disciplines').map((r) => r.id),
+      );
+      const allKnownLevelIds = new Set(
+        this.db.all<{ id: string }>('SELECT id FROM trail_levels').map((r) => r.id),
+      );
+      const allKnownModuleIds = new Set(
+        this.db.all<{ id: string }>('SELECT id FROM trail_modules').map((r) => r.id),
+      );
+      const allKnownContentIds = new Set(
+        this.db.all<{ id: string }>('SELECT id FROM contents').map((r) => r.id),
+      );
       const discIdRemap = new Map<string, string>();
       const contentIdRemap = new Map<string, string>();
+
+      const allocateUniqueId = (
+        preferred: string,
+        prefix: string,
+        used: Set<string>,
+      ): string => {
+        if (!used.has(preferred)) {
+          used.add(preferred);
+          return preferred;
+        }
+        let next = uid(prefix);
+        while (used.has(next)) {
+          next = uid(prefix);
+        }
+        used.add(next);
+        return next;
+      };
 
       for (const rawDisc of parsed.disciplines) {
         const candidateExamId =
@@ -1808,20 +2162,78 @@ export class UnifiedRepository {
                   if (matchedContent) {
                     contentIdRemap.set(cnt.id, matchedContent.id);
                   } else {
+                    const safeContentId = allocateUniqueId(
+                      cnt.id,
+                      'cnt',
+                      allKnownContentIds,
+                    );
+                    if (safeContentId !== cnt.id) {
+                      contentIdRemap.set(cnt.id, safeContentId);
+                    }
                     this.upsertContentRow({
                       ...cnt,
+                      id: safeContentId,
                       disciplineId: matched.id,
                       levelId: targetLevel.id,
                       moduleId: targetModule.id,
                       sortOrder: nextSort++,
                     });
-                    existingContents.push({ id: cnt.id, title: cnt.title });
+                    existingContents.push({ id: safeContentId, title: cnt.title });
                   }
                 }
               }
             }
             continue;
           }
+
+          // Disciplina nova em modo merge: garante que nenhum ID colida com registros existentes ou soft-deleted
+          const safeDiscId = allocateUniqueId(d.id, 'disc', allKnownDiscIds);
+          if (safeDiscId !== d.id) {
+            discIdRemap.set(d.id, safeDiscId);
+          }
+          const safeLevels: TrailLevel[] = (d.levels ?? []).map((lvl) => {
+            const safeLevelId = allocateUniqueId(lvl.id, 'lvl', allKnownLevelIds);
+            const safeModules: TrailModule[] = (lvl.modules ?? []).map((mod) => {
+              const safeModuleId = allocateUniqueId(mod.id, 'mod', allKnownModuleIds);
+              const safeContents: ContentNode[] = (mod.contents ?? []).map((cnt) => {
+                const safeContentId = allocateUniqueId(
+                  cnt.id,
+                  'cnt',
+                  allKnownContentIds,
+                );
+                if (safeContentId !== cnt.id) {
+                  contentIdRemap.set(cnt.id, safeContentId);
+                }
+                return {
+                  ...cnt,
+                  id: safeContentId,
+                  disciplineId: safeDiscId,
+                  levelId: safeLevelId,
+                  moduleId: safeModuleId,
+                };
+              });
+              return {
+                ...mod,
+                id: safeModuleId,
+                levelId: safeLevelId,
+                disciplineId: safeDiscId,
+                contents: safeContents,
+              };
+            });
+            return {
+              ...lvl,
+              id: safeLevelId,
+              disciplineId: safeDiscId,
+              modules: safeModules,
+            };
+          });
+          this.insertDisciplineTree({
+            ...d,
+            id: safeDiscId,
+            levels: safeLevels,
+          });
+          importedDisciplines++;
+          continue;
         }
         this.insertDisciplineTree(d);
         importedDisciplines++;
@@ -1860,7 +2272,7 @@ export class UnifiedRepository {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
           [
             s.id,
-            s.origin === 'trilha' ? 'trilha' : 'ciclo',
+            normalizeSessionOrigin(s.origin),
             mappedDiscId,
             s.disciplineName,
             s.disciplineTheme,

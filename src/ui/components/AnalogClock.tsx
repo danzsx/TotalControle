@@ -18,7 +18,7 @@ export const AnalogClock: React.FC<{ className?: string }> = ({ className = '' }
 
   return (
     <div
-      className={`relative w-14 h-14 rounded-full bg-white/95 border border-[#EAE9E4] shadow-[0_8px_24px_rgba(17,24,39,0.055),inset_0_1px_2px_rgba(255,255,255,0.9)] flex items-center justify-center shrink-0 ${className}`}
+      className={`relative w-14 h-14 rounded-full bg-white/95 dark:bg-[#161A22] border border-[#EAE9E4] dark:border-white/10 shadow-[0_8px_24px_rgba(17,24,39,0.055),inset_0_1px_2px_rgba(255,255,255,0.9)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)] flex items-center justify-center shrink-0 ${className}`}
       title={now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
       aria-label={`Relógio: ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
     >
@@ -28,8 +28,7 @@ export const AnalogClock: React.FC<{ className?: string }> = ({ className = '' }
           cx="50"
           cy="50"
           r="44"
-          fill="#FAFAF9"
-          stroke="#F3F4F6"
+          className="fill-[#FAFAF9] stroke-[#F3F4F6] dark:fill-[#11141A] dark:stroke-white/[0.06]"
           strokeWidth="1.2"
         />
 
@@ -44,7 +43,11 @@ export const AnalogClock: React.FC<{ className?: string }> = ({ className = '' }
               y1={isQuarter ? '10' : '12'}
               x2="50"
               y2={isQuarter ? '16.5' : '15.5'}
-              stroke={isQuarter ? 'rgba(17,24,39,0.42)' : 'rgba(17,24,39,0.16)'}
+              className={
+                isQuarter
+                  ? 'stroke-[#111827]/40 dark:stroke-white/40'
+                  : 'stroke-[#111827]/15 dark:stroke-white/15'
+              }
               strokeWidth={isQuarter ? '2.2' : '1.4'}
               strokeLinecap="round"
               transform={`rotate(${angle} 50 50)`}
@@ -58,7 +61,7 @@ export const AnalogClock: React.FC<{ className?: string }> = ({ className = '' }
           y1="50"
           x2="50"
           y2="29"
-          stroke="#111827"
+          className="stroke-[#111827] dark:stroke-[#ECEEF2]"
           strokeWidth="3.2"
           strokeLinecap="round"
           transform={`rotate(${hourDeg} 50 50)`}
@@ -70,7 +73,7 @@ export const AnalogClock: React.FC<{ className?: string }> = ({ className = '' }
           y1="50"
           x2="50"
           y2="20"
-          stroke="#4B5563"
+          className="stroke-[#4B5563] dark:stroke-[#94A3B8]"
           strokeWidth="2.2"
           strokeLinecap="round"
           transform={`rotate(${minuteDeg} 50 50)`}
@@ -89,8 +92,8 @@ export const AnalogClock: React.FC<{ className?: string }> = ({ className = '' }
         />
 
         {/* Centro */}
-        <circle cx="50" cy="50" r="3.2" fill="#111827" />
-        <circle cx="50" cy="50" r="1.2" fill="#FFFFFF" />
+        <circle cx="50" cy="50" r="3.2" className="fill-[#111827] dark:fill-[#ECEEF2]" />
+        <circle cx="50" cy="50" r="1.2" className="fill-white dark:fill-[#11141A]" />
       </svg>
     </div>
   );

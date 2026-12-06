@@ -65,12 +65,14 @@ export interface ContentNode {
   markedForReview: boolean;
   reviewCount: number;
   lastStudiedAt: string | null;
+  nextReviewAt?: string | null;
   notes: string;
   difficulties: string;
   history: ContentEvolutionEntry[];
   // Metadados de sincronização futura
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
   deletedAt: string | null;
   syncStatus: SyncStatus;
 }
@@ -136,6 +138,7 @@ export interface Discipline {
   // Metadados de sincronização futura
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
   deletedAt: string | null;
   syncStatus: SyncStatus;
 }
@@ -192,7 +195,7 @@ export interface CycleState {
 
 export type SessionStatus = 'completed' | 'partial' | 'skipped';
 
-export type StudySessionOrigin = 'ciclo' | 'trilha';
+export type StudySessionOrigin = 'ciclo' | 'trilha' | 'livre';
 
 export interface ActiveSession {
   id: string;
@@ -274,6 +277,7 @@ export interface ErrorRecord {
   referenceQuestion?: ReferenceQuestion;
   registrationDate: string; // DD/MM/AAAA
   overcomeAt: string | null;
+  nextReviewAt?: string | null;
   reviewHistory: ErrorReviewEntry[];
   createdAt: string;
   updatedAt: string;
@@ -367,6 +371,8 @@ export interface BackupPayload {
   errors: ErrorRecord[];
   operationLogs: OperationLog[];
   unlockedCards?: Record<string, string>;
+  cardsEnabled?: boolean;
+  weeklyGoalMinutes?: number;
 }
 
 export interface AppMeta {

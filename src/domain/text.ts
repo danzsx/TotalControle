@@ -23,6 +23,33 @@ export function formatToDDMMYYYY(date: Date = new Date()): string {
   return `${dd}/${mm}/${yyyy}`;
 }
 
+export function formatIsoDateBR(yyyyMmDd: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(yyyyMmDd.trim());
+  if (!match) return yyyyMmDd;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+export function daysUntilIsoDate(yyyyMmDd: string, nowMs: number = Date.now()): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(yyyyMmDd.trim());
+  if (!match) return null;
+  const target = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
+  if (Number.isNaN(target.getTime())) return null;
+  const today = new Date(nowMs);
+  const todayNoon = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0);
+  return Math.round((target.getTime() - todayNoon.getTime()) / 86_400_000);
+}
+
+export function isSafeHttpUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function formatDateTimeBR(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;

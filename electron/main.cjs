@@ -16,7 +16,9 @@ protocol.registerSchemesAsPrivileged([
 
 const DB_FILENAME = 'totalcontrole.sqlite';
 const DB_BACKUP_FILENAME = 'totalcontrole.bak.sqlite';
-const DB_TEMP_FILENAME = 'totalcontrole.sqlite.tmp';
+const ALLOWED_CARD_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+
+let writeQueue = Promise.resolve();
 
 function getDataDir() {
   return process.env.TOTALCONTROLE_DATA_DIR || app.getPath('userData');
@@ -28,17 +30,27 @@ function getDbPaths() {
     dir,
     main: path.join(dir, DB_FILENAME),
     backup: path.join(dir, DB_BACKUP_FILENAME),
-    temp: path.join(dir, DB_TEMP_FILENAME),
   };
 }
 
-function writeAtomicBinary(buffer) {
+function isPathInsideRoot(rootDir, targetPath) {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function writeAtomicBinaryAsync(buffer) {
   const paths = getDbPaths();
-  fs.mkdirSync(paths.dir, { recursive: true });
-  fs.writeFileSync(paths.temp, buffer);
+  await fs.promises.mkdir(paths.dir, { recursive: true });
+  const tempPath = path.join(
+    paths.dir,
+    `totalcontrole.sqlite.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+  );
+  await fs.promises.writeFile(tempPath, buffer);
   if (fs.existsSync(paths.main)) {
     try {
-      fs.copyFileSync(paths.main, paths.backup);
+      await fs.promises.copyFile(paths.main, paths.backup);
     } catch {
       // Ignora falha transitória ao atualizar backup para não bloquear escrita principal
     }
@@ -46,16 +58,16 @@ function writeAtomicBinary(buffer) {
   let lastErr = null;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      fs.renameSync(paths.temp, paths.main);
+      await fs.promises.rename(tempPath, paths.main);
       return;
     } catch (err) {
       lastErr = err;
       if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
         // Fallback em Windows quando antivírus/OneDrive segura o handle do arquivo principal
         try {
-          fs.copyFileSync(paths.temp, paths.main);
+          await fs.promises.copyFile(tempPath, paths.main);
           try {
-            fs.unlinkSync(paths.temp);
+            await fs.promises.unlink(tempPath);
           } catch {
             // ok
           }
@@ -64,11 +76,40 @@ function writeAtomicBinary(buffer) {
           lastErr = copyErr;
         }
       } else {
+        try {
+          await fs.promises.unlink(tempPath);
+        } catch {
+          // ok
+        }
         throw err;
       }
     }
   }
+  try {
+    await fs.promises.unlink(tempPath);
+  } catch {
+    // ok
+  }
   throw lastErr;
+}
+
+function enqueueAtomicWrite(buffer) {
+  const op = writeQueue
+    .catch(() => undefined)
+    .then(() => writeAtomicBinaryAsync(buffer));
+  writeQueue = op.catch(() => undefined);
+  return op;
+}
+
+async function createPreRestoreSnapshot(label = 'pre-restore') {
+  const paths = getDbPaths();
+  if (!fs.existsSync(paths.main)) return null;
+  await fs.promises.mkdir(paths.dir, { recursive: true });
+  const safeLabel = String(label || 'pre-restore').replace(/[^a-zA-Z0-9_-]/g, '');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const snapshotPath = path.join(paths.dir, `totalcontrole.${safeLabel}-${stamp}.sqlite`);
+  await fs.promises.copyFile(paths.main, snapshotPath);
+  return snapshotPath;
 }
 
 function readDbBinary() {
@@ -103,8 +144,8 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1420,
     height: 900,
-    minWidth: 1080,
-    minHeight: 700,
+    minWidth: 760,
+    minHeight: 620,
     backgroundColor: '#F6F6F3',
     autoHideMenuBar: true,
     icon: path.join(__dirname, 'icon.png'),
@@ -122,6 +163,22 @@ function createWindow() {
       shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    const isDevLocal =
+      !app.isPackaged &&
+      (targetUrl.startsWith('http://127.0.0.1:5173') ||
+        targetUrl.startsWith('http://localhost:5173'));
+    const isBundledFile =
+      targetUrl.startsWith('file://') &&
+      targetUrl.toLowerCase().endsWith('/dist/index.html');
+    if (!isDevLocal && !isBundledFile) {
+      event.preventDefault();
+      if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) {
+        shell.openExternal(targetUrl);
+      }
+    }
   });
 
   if (!app.isPackaged && process.env.VITE_DEV !== '0') {
@@ -166,15 +223,28 @@ app.whenReady().then(() => {
     try {
       const url = new URL(request.url);
       const relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
-      const userRoot = path.resolve(getUserCardsDir());
+      if (!relPath || relPath.includes('\0')) {
+        return new Response('Bad Request', { status: 400 });
+      }
+      const ext = path.extname(relPath).toLowerCase();
+      if (!ALLOWED_CARD_EXTENSIONS.has(ext)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+
+      const userRoot = getUserCardsDir();
       const targetPath = path.resolve(userRoot, relPath);
-      if (!targetPath.startsWith(userRoot)) {
+      if (!isPathInsideRoot(userRoot, targetPath)) {
         return new Response('Forbidden', { status: 403 });
       }
       if (fs.existsSync(targetPath)) {
         return net.fetch(pathToFileURL(targetPath).toString());
       }
-      const bundledPath = path.resolve(getBundledCardsDir(), relPath);
+
+      const bundledRoot = getBundledCardsDir();
+      const bundledPath = path.resolve(bundledRoot, relPath);
+      if (!isPathInsideRoot(bundledRoot, bundledPath)) {
+        return new Response('Forbidden', { status: 403 });
+      }
       if (fs.existsSync(bundledPath)) {
         return net.fetch(pathToFileURL(bundledPath).toString());
       }
@@ -191,15 +261,24 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('db:save', (_event, bytesInput) => {
+  ipcMain.handle('db:save', async (_event, bytesInput) => {
     try {
       const buf = Buffer.isBuffer(bytesInput)
         ? bytesInput
         : bytesInput instanceof Uint8Array
           ? Buffer.from(bytesInput.buffer, bytesInput.byteOffset, bytesInput.byteLength)
           : Buffer.from(bytesInput);
-      writeAtomicBinary(buf);
+      await enqueueAtomicWrite(buf);
       return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('db:snapshot', async (_event, label) => {
+    try {
+      const snapshotPath = await createPreRestoreSnapshot(label);
+      return { ok: true, snapshotPath };
     } catch (err) {
       return { ok: false, error: err.message };
     }

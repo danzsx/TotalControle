@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CYCLE_SETTINGS } from '../domain/constants';
-import { computePlan } from '../domain/distribution';
-import { calculateContentMetrics } from '../domain/mastery';
+import { computePlan, planSignature } from '../domain/distribution';
+import {
+  calculateContentMetrics,
+  computeNextReviewIso,
+  getReviewSuggestions,
+} from '../domain/mastery';
+import { daysUntilIsoDate, formatIsoDateBR, isSafeHttpUrl } from '../domain/text';
 import { createCustomDiscipline, defaultChecklist } from '../domain/prebuiltTrails';
 import {
   bestStreakDays,
@@ -12,6 +17,7 @@ import {
   findLastAccessedContent,
   generateUserInsights,
   heatmapSeries,
+  sessionOriginBreakdown,
   timeOfDayDistribution,
   weeklySummary,
 } from '../domain/stats';
@@ -261,7 +267,7 @@ describe('Estatísticas do Usuário — Streak, Gamificação e Insights', () =>
     hour: number,
     minutes: number,
     nowMs: number,
-    origin: 'ciclo' | 'trilha' = 'ciclo',
+    origin: 'ciclo' | 'trilha' | 'livre' = 'ciclo',
   ): SessionRecord => {
     const start = new Date(nowMs);
     start.setDate(start.getDate() - daysAgo);
@@ -309,6 +315,17 @@ describe('Estatísticas do Usuário — Streak, Gamificação e Insights', () =>
     expect(week.thisWeekMinutes).toBeGreaterThanOrEqual(75);
     expect(week.weekDays).toHaveLength(7);
 
+    const breakdown = sessionOriginBreakdown([
+      makeSession('b1', 0, 9, 50, now, 'ciclo'),
+      makeSession('b2', 0, 10, 25, now, 'trilha'),
+      makeSession('b3', 0, 11, 25, now, 'livre'),
+    ]);
+    expect(breakdown.cyclePercent).toBe(50);
+    expect(breakdown.trailPercent).toBe(25);
+    expect(breakdown.freePercent).toBe(25);
+    expect(breakdown.freeMinutes).toBe(25);
+    expect(breakdown.freeSessions).toBe(1);
+
     const tod = timeOfDayDistribution(sessions);
     expect(tod.peakBucket?.id).toBe('morning');
     expect(tod.peakBucket?.percent).toBe(100);
@@ -343,5 +360,79 @@ describe('Estatísticas do Usuário — Streak, Gamificação e Insights', () =>
 
     const insights = generateUserInsights([d1], sessions, [], now);
     expect(insights.length).toBeGreaterThan(0);
+  });
+
+  it('atualiza planSignature quando o tema (cor) de uma disciplina muda', () => {
+    const d1 = createCustomDiscipline({
+      name: 'Direito Constitucional',
+      description: '',
+      theme: 'sky',
+      inCycle: true,
+    });
+    const settings = { cycleMinutes: 300, sessionMinutes: 50, minBlockMinutes: 25 };
+    const sigBefore = planSignature([d1], settings);
+    const sigAfter = planSignature([{ ...d1, theme: 'rose' }], settings);
+    expect(sigAfter).not.toBe(sigBefore);
+  });
+
+  it('calcula intervalos crescentes de revisão espaçada (SRS) e detecta revisões vencidas', () => {
+    const baseMs = new Date('2026-11-26T12:00:00Z').getTime();
+    const r1 = new Date(computeNextReviewIso(1, baseMs)).getTime();
+    const r2 = new Date(computeNextReviewIso(2, baseMs)).getTime();
+    const r5 = new Date(computeNextReviewIso(5, baseMs)).getTime();
+
+    expect(Math.round((r1 - baseMs) / 86_400_000)).toBe(1);
+    expect(Math.round((r2 - baseMs) / 86_400_000)).toBe(3);
+    expect(Math.round((r5 - baseMs) / 86_400_000)).toBe(30);
+
+    const disc = createCustomDiscipline({
+      name: 'Direito Penal',
+      description: '',
+      theme: 'deep',
+    });
+    disc.levels[0].modules[0].contents = [
+      {
+        id: 'cnt_srs_1',
+        disciplineId: disc.id,
+        levelId: disc.levels[0].id,
+        moduleId: disc.levels[0].modules[0].id,
+        title: 'Teoria do Crime',
+        description: '',
+        sortOrder: 0,
+        status: 'concluido',
+        checklist: [],
+        completedAt: '2026-11-20T12:00:00Z',
+        exercisesDone: 10,
+        exercisesCorrect: 9,
+        difficulty: 2,
+        markedForReview: false,
+        reviewCount: 1,
+        lastStudiedAt: '2026-11-24T12:00:00Z',
+        nextReviewAt: '2026-11-25T12:00:00Z',
+        notes: '',
+        difficulties: '',
+        history: [],
+        createdAt: '2026-11-20T12:00:00Z',
+        updatedAt: '2026-11-24T12:00:00Z',
+        deletedAt: null,
+        syncStatus: 'pending',
+      },
+    ];
+
+    const suggestions = getReviewSuggestions([disc], [], baseMs);
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0].urgency).toBe('alta');
+    expect(suggestions[0].reason).toContain('Revisão espaçada');
+  });
+
+  it('formata datas ISO em PT-BR, calcula dias até a prova e valida links HTTP/HTTPS seguros', () => {
+    expect(formatIsoDateBR('2026-12-15')).toBe('15/12/2026');
+    const nowMs = new Date(2026, 10, 26, 12, 0, 0).getTime();
+    expect(daysUntilIsoDate('2026-12-06', nowMs)).toBe(10);
+
+    expect(isSafeHttpUrl('https://www.qconcursos.com/questoes/123')).toBe(true);
+    expect(isSafeHttpUrl('http://exemplo.com/q1')).toBe(true);
+    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpUrl('file:///C:/Windows/win.ini')).toBe(false);
   });
 });

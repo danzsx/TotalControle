@@ -6,7 +6,7 @@ import {
   SELECTABLE_ORIGINS,
 } from '../../../domain/constants';
 import { flattenContents } from '../../../domain/mastery';
-import { formatToDDMMYYYY } from '../../../domain/text';
+import { formatToDDMMYYYY, isSafeHttpUrl } from '../../../domain/text';
 import type {
   Discipline,
   ErrorOrigin,
@@ -60,6 +60,7 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
   const [formPriority, setFormPriority] = useState<PriorityLevel>('alta');
   const [formDate, setFormDate] = useState(formatToDDMMYYYY());
   const [formBoard, setFormBoard] = useState('');
+  const [formLink, setFormLink] = useState('');
   const [formTimeSpent, setFormTimeSpent] = useState('');
   const [formStatement, setFormStatement] = useState('');
   const [formBottleneck, setFormBottleneck] = useState('');
@@ -84,6 +85,7 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
       setFormPriority(editingError.priority);
       setFormDate(editingError.registrationDate || formatToDDMMYYYY());
       setFormBoard(editingError.referenceQuestion?.examBoard ?? '');
+      setFormLink(editingError.referenceQuestion?.link ?? '');
       setFormTimeSpent(parsed.timeTag ?? '');
       setFormStatement(parsed.statement);
       setFormBottleneck(parsed.bottleneck ?? '');
@@ -98,6 +100,7 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
     setFormPriority('alta');
     setFormDate(formatToDDMMYYYY());
     setFormBoard('');
+    setFormLink('');
     setFormTimeSpent('');
     setFormStatement('');
     setFormBottleneck('');
@@ -137,11 +140,29 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
     setFormError(null);
     setSaving(true);
     try {
+      const trimmedLink = formLink.trim();
+      if (trimmedLink && !isSafeHttpUrl(trimmedLink)) {
+        setFormError('O link da questão deve começar com http:// ou https://.');
+        return;
+      }
+
       const description = composeErrorDescription({
         statement: formStatement,
         bottleneck: formBottleneck,
         timeSpent: formTimeSpent,
       });
+
+      const buildReferenceQuestion = () => {
+        const board = formBoard.trim() || undefined;
+        const link = trimmedLink || undefined;
+        const qNum = editingError?.referenceQuestion?.questionNumber;
+        if (!board && !link && !qNum) return undefined;
+        return {
+          ...(editingError?.referenceQuestion ?? {}),
+          examBoard: board,
+          link,
+        };
+      };
 
       if (editingError && onUpdate) {
         const check = validateErrorInput({
@@ -166,18 +187,7 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
           priority: formPriority,
           origin: formOrigin,
           registrationDate: formDate.trim(),
-          referenceQuestion: formBoard.trim()
-            ? {
-                ...editingError.referenceQuestion,
-                examBoard: formBoard.trim(),
-              }
-            : editingError.referenceQuestion?.questionNumber ||
-                editingError.referenceQuestion?.link
-              ? {
-                  ...editingError.referenceQuestion,
-                  examBoard: undefined,
-                }
-              : undefined,
+          referenceQuestion: buildReferenceQuestion(),
         });
         onClose();
         return;
@@ -192,9 +202,7 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
         priority: formPriority,
         origin: formOrigin,
         registrationDate: formDate,
-        referenceQuestion: formBoard.trim()
-          ? { examBoard: formBoard.trim() }
-          : undefined,
+        referenceQuestion: buildReferenceQuestion(),
       });
 
       if (!res.ok) {
@@ -207,6 +215,7 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
       setFormCorr('');
       setFormPrev('');
       setFormBoard('');
+      setFormLink('');
       setFormTimeSpent('');
       onClose();
     } finally {
@@ -431,6 +440,19 @@ export const RegisterErrorModal: React.FC<RegisterErrorModalProps> = ({
                 className="w-full px-3 py-2 rounded-xl text-sm tabular-nums input-ambient"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#4B5563] mb-1">
+              Link da questão (opcional — QConcursos, TEC, etc.)
+            </label>
+            <input
+              type="url"
+              value={formLink}
+              onChange={(e) => setFormLink(e.target.value)}
+              placeholder="https://..."
+              className="w-full px-3.5 py-2 rounded-xl text-sm input-ambient"
+            />
           </div>
 
           <div className="pt-2 flex justify-end gap-2.5 border-t border-[#F3F4F6]">

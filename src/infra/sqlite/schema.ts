@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS disciplines (
   adjustment REAL NOT NULL DEFAULT 1.0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  archived_at TEXT,
   deleted_at TEXT,
   sync_status TEXT NOT NULL DEFAULT 'pending',
   FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE
@@ -79,6 +80,7 @@ CREATE TABLE IF NOT EXISTS contents (
   marked_for_review INTEGER NOT NULL DEFAULT 0,
   review_count INTEGER NOT NULL DEFAULT 0,
   last_studied_at TEXT,
+  next_review_at TEXT,
   notes TEXT NOT NULL DEFAULT '',
   difficulties TEXT NOT NULL DEFAULT '',
   history_json TEXT NOT NULL DEFAULT '[]',
@@ -163,6 +165,7 @@ CREATE TABLE IF NOT EXISTS error_records (
   reference_question_json TEXT,
   registration_date TEXT NOT NULL,
   overcome_at TEXT,
+  next_review_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   deleted_at TEXT,

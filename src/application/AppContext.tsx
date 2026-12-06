@@ -48,6 +48,7 @@ import type {
   Result,
   SessionRecord,
   SessionStatus,
+  StudySessionOrigin,
   TrailTemplate,
 } from '../domain/types';
 import {
@@ -69,6 +70,8 @@ export interface ToastItem {
 interface AppContextValue {
   ready: boolean;
   loadError: string | null;
+  persistenceError: string | null;
+  retryPersist: () => Promise<void>;
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
   meta: AppMeta;
@@ -141,7 +144,13 @@ interface AppContextValue {
     inCycle: boolean;
   }) => Promise<Result<Discipline>>;
   updateDiscipline: (discipline: Discipline, summary?: string) => Promise<void>;
+  archiveDiscipline: (disciplineId: string) => Promise<void>;
   deleteDiscipline: (disciplineId: string) => Promise<void>;
+  addModuleToLevel: (
+    disciplineId: string,
+    levelId: string,
+    title: string,
+  ) => Promise<void>;
   updateContentNode: (
     disciplineId: string,
     content: ContentNode,
@@ -165,12 +174,28 @@ interface AppContextValue {
     contentId?: string | null,
     contentTitle?: string | null,
   ) => Promise<void>;
+  startFreeSession: (
+    disciplineId: string,
+    plannedMinutes?: number,
+  ) => Promise<boolean>;
   pauseActiveSession: () => Promise<void>;
   resumeActiveSession: () => Promise<void>;
   setActiveSessionNotes: (notes: string) => Promise<void>;
   discardActiveSession: () => Promise<void>;
   finishActiveSession: (overrideMinutes?: number) => Promise<void>;
   skipCurrentBlock: () => Promise<void>;
+  addManualSession: (input: {
+    disciplineId: string;
+    studiedMinutes: number;
+    endedAtIso?: string;
+    notes?: string;
+    contentId?: string | null;
+  }) => Promise<Result<void>>;
+  updateStudySession: (
+    sessionId: string,
+    patch: { studiedMinutes: number; notes: string },
+  ) => Promise<void>;
+  deleteStudySession: (sessionId: string) => Promise<void>;
 
   // Caderno de Erros e Revisão Ativa
   registerError: (input: {
@@ -198,7 +223,14 @@ interface AppContextValue {
   cardsEnabled: boolean;
   setCardsEnabled: (enabled: boolean) => void;
 
+  // Aparência (Claro / Escuro)
+  themeMode: 'light' | 'dark';
+  setThemeMode: (mode: 'light' | 'dark') => void;
+  toggleThemeMode: () => void;
+
   // Configurações & Backup
+  weeklyGoalMinutes: number;
+  setWeeklyGoalMinutes: (minutes: number) => Promise<void>;
   updateUserName: (name: string) => Promise<void>;
   exportJsonBackup: () => Promise<void>;
   exportSqliteBackup: () => Promise<void>;
@@ -218,6 +250,50 @@ export function useSessionTimer(): number {
   return useContext(TimerContext);
 }
 
+/**
+ * Provider isolado para o tick de 500ms do cronômetro:
+ * evita que a atualização de `elapsedSessionMs` re-renderize o AppProvider
+ * e toda a árvore de consumidores de `useApp()`.
+ */
+const SessionTimerProvider: React.FC<{
+  activeSession: ActiveSession | null;
+  children: React.ReactNode;
+}> = ({ activeSession, children }) => {
+  const sessionRef = useRef<ActiveSession | null>(activeSession);
+  sessionRef.current = activeSession;
+  const [elapsedSessionMs, setElapsedSessionMs] = useState(() =>
+    activeSession ? elapsedMs(activeSession, Date.now()) : 0,
+  );
+
+  const sessionId = activeSession?.id ?? null;
+  const sessionStatus = activeSession?.status ?? null;
+  const accumulatedMs = activeSession?.accumulatedMs ?? 0;
+  const lastResumedAt = activeSession?.lastResumedAt ?? null;
+
+  useEffect(() => {
+    const sess = sessionRef.current;
+    if (!sess) {
+      setElapsedSessionMs(0);
+      return;
+    }
+    setElapsedSessionMs(elapsedMs(sess, Date.now()));
+    if (sess.status !== 'running') return;
+    const interval = setInterval(() => {
+      const current = sessionRef.current;
+      if (current) {
+        setElapsedSessionMs(elapsedMs(current, Date.now()));
+      }
+    }, 500);
+    return () => clearInterval(interval);
+  }, [sessionId, sessionStatus, accumulatedMs, lastResumedAt]);
+
+  return (
+    <TimerContext.Provider value={elapsedSessionMs}>
+      {children}
+    </TimerContext.Provider>
+  );
+};
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -226,6 +302,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [persistenceError, setPersistenceError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
 
   const [meta, setMeta] = useState<AppMeta>({
@@ -256,10 +333,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const activeSessionRef = useRef<ActiveSession | null>(null);
   activeSessionRef.current = activeSession;
   const notesSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [elapsedSessionMs, setElapsedSessionMs] = useState(0);
+  const persistenceErrorRef = useRef<string | null>(null);
+  persistenceErrorRef.current = persistenceError;
   const [allSessions, setAllSessions] = useState<SessionRecord[]>([]);
   const [allErrors, setAllErrors] = useState<ErrorRecord[]>([]);
   const [allOperationLogs, setAllOperationLogs] = useState<OperationLog[]>([]);
+  const [disciplineExamMap, setDisciplineExamMap] = useState<Record<string, string>>({});
+  const [weeklyGoalMinutes, setWeeklyGoalMinutesState] = useState<number>(0);
   const [syncSummary, setSyncSummary] = useState<SyncStatusSummary>({
     mode: 'offline',
     pendingChanges: 0,
@@ -276,17 +356,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   });
 
-  const setCardsEnabled = useCallback((enabled: boolean) => {
-    setCardsEnabledState(enabled);
+  const [themeMode, setThemeModeState] = useState<'light' | 'dark'>(() => {
     try {
-      localStorage.setItem('total_controle_cards_enabled', String(enabled));
+      return localStorage.getItem('total_controle_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('dark', themeMode === 'dark');
+  }, [themeMode]);
+
+  const setThemeMode = useCallback((mode: 'light' | 'dark') => {
+    setThemeModeState(mode);
+    try {
+      localStorage.setItem('total_controle_theme', mode);
     } catch {
       // Ignore storage errors in restricted environments
     }
-    if (!enabled) {
-      setActiveTab((prev) => (prev === 'cards' ? 'dashboard' : prev));
-    }
   }, []);
+
+  const toggleThemeMode = useCallback(() => {
+    setThemeModeState((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      try {
+        localStorage.setItem('total_controle_theme', next);
+      } catch {
+        // Ignore storage errors in restricted environments
+      }
+      return next;
+    });
+  }, []);
+
+  const setCardsEnabled = useCallback(
+    (enabled: boolean) => {
+      setCardsEnabledState(enabled);
+      try {
+        localStorage.setItem('total_controle_cards_enabled', String(enabled));
+      } catch {
+        // Ignore storage errors in restricted environments
+      }
+      void repoRef.current?.setCardsEnabled(enabled).catch((err) => {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Falha ao salvar preferência de cartas em disco.';
+        setPersistenceError(msg);
+      });
+      if (!enabled) {
+        setActiveTab((prev) => (prev === 'cards' ? 'dashboard' : prev));
+      }
+    },
+    [],
+  );
   const cardsInitializedRef = useRef(false);
 
   const [selectedContentForDrawer, setSelectedContentForDrawer] = useState<{
@@ -314,6 +438,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const runPersisted = useCallback(
+    async <T,>(fn: () => Promise<T>, errorLabel = 'Falha ao salvar alterações em disco.'): Promise<T | undefined> => {
+      try {
+        const result = await fn();
+        setPersistenceError(null);
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : errorLabel;
+        setPersistenceError(msg);
+        notify(`${errorLabel} (${msg})`, 'error');
+        return undefined;
+      }
+    },
+    [notify],
+  );
+
+  const retryPersist = useCallback(async () => {
+    const repo = repoRef.current;
+    if (!repo) return;
+    try {
+      await repo.persist();
+      setPersistenceError(null);
+      notify('Alterações salvas com sucesso no banco local.', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Ainda não foi possível gravar em disco.';
+      setPersistenceError(msg);
+      notify(msg, 'error');
+    }
+  }, [notify]);
+
   const syncFromRepo = useCallback(() => {
     const repo = repoRef.current;
     if (!repo) return;
@@ -325,14 +480,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setCycleSettings(loaded.cycleSettings);
     setCycleState(loaded.cycleState);
     setActiveSession(loaded.activeSession);
-    setElapsedSessionMs(
-      loaded.activeSession ? elapsedMs(loaded.activeSession, Date.now()) : 0,
-    );
     setAllSessions(loaded.sessions);
     setAllErrors(loaded.errors);
     setAllOperationLogs(loaded.operationLogs);
+    setDisciplineExamMap(loaded.disciplineExamMap);
     setSyncSummary(loaded.syncSummary);
     setUnlockedCardsMap(repo.getUnlockedCardsMap());
+    setWeeklyGoalMinutesState(repo.getWeeklyGoalMinutes());
+    if (repo.hasCardsEnabledMeta()) {
+      setCardsEnabledState(repo.getCardsEnabled());
+    }
+    if (loaded.needsPersist) {
+      void repo.persist().catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Falha ao gravar atualização em disco.';
+        setPersistenceError(msg);
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -352,14 +515,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         setCycleSettings(loaded.cycleSettings);
         setCycleState(loaded.cycleState);
         setActiveSession(loaded.activeSession);
-        setElapsedSessionMs(
-          loaded.activeSession ? elapsedMs(loaded.activeSession, Date.now()) : 0,
-        );
         setAllSessions(loaded.sessions);
         setAllErrors(loaded.errors);
         setAllOperationLogs(loaded.operationLogs);
+        setDisciplineExamMap(loaded.disciplineExamMap);
         setSyncSummary(loaded.syncSummary);
         setUnlockedCardsMap(repo.getUnlockedCardsMap());
+        setWeeklyGoalMinutesState(repo.getWeeklyGoalMinutes());
+        if (repo.hasCardsEnabledMeta()) {
+          setCardsEnabledState(repo.getCardsEnabled());
+        } else {
+          // Migração única da preferência do localStorage para a tabela meta do SQLite
+          let legacyEnabled = true;
+          try {
+            legacyEnabled =
+              localStorage.getItem('total_controle_cards_enabled') !== 'false';
+          } catch {
+            legacyEnabled = true;
+          }
+          setCardsEnabledState(legacyEnabled);
+          await repo.setCardsEnabled(legacyEnabled).catch(() => undefined);
+        }
+        if (loaded.needsPersist) {
+          await repo.persist().catch((err) => {
+            const msg = err instanceof Error ? err.message : 'Falha ao gravar estado recuperado em disco.';
+            setPersistenceError(msg);
+          });
+        }
         setDbLocationLabel(await backend.getLocationLabel());
         if (repo.recoveryNotice) {
           notify(repo.recoveryNotice, 'warning');
@@ -385,28 +567,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [notify]);
 
-  // Tick visual do cronômetro a cada 500ms (isolado em TimerContext para não re-renderizar o app todo)
+  // Heartbeat a cada 15s para recuperação em caso de queda (sem recriar intervalos nem re-renderizar)
   const activeSessionId = activeSession?.id ?? null;
   const activeSessionStatus = activeSession?.status ?? null;
 
-  useEffect(() => {
-    const sess = activeSessionRef.current;
-    if (!sess) {
-      setElapsedSessionMs(0);
-      return;
-    }
-    setElapsedSessionMs(elapsedMs(sess, Date.now()));
-    if (sess.status !== 'running') return;
-    const interval = setInterval(() => {
-      const current = activeSessionRef.current;
-      if (current) {
-        setElapsedSessionMs(elapsedMs(current, Date.now()));
-      }
-    }, 500);
-    return () => clearInterval(interval);
-  }, [activeSessionId, activeSessionStatus]);
-
-  // Heartbeat a cada 15s para recuperação em caso de queda (sem recriar intervalos nem re-renderizar)
   useEffect(() => {
     if (!activeSessionId || activeSessionStatus !== 'running') return;
     const interval = setInterval(() => {
@@ -415,15 +579,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!repo || !current || current.status !== 'running') return;
       const beaten = heartbeat(current, Date.now());
       activeSessionRef.current = beaten;
-      void repo.saveActiveSession(beaten).catch(() => {
+      void repo.saveActiveSession(beaten).catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Não foi possível gravar o progresso da sessão em disco.';
+        setPersistenceError(msg);
         notify('Não foi possível gravar o progresso da sessão em disco.', 'error');
       });
     }, HEARTBEAT_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [activeSessionId, activeSessionStatus, notify]);
 
+  // Flush de notas/sessão e proteção ao fechar janela com erro de persistência pendente
   useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const repo = repoRef.current;
+      const current = activeSessionRef.current;
+      if (notesSaveTimerRef.current) {
+        clearTimeout(notesSaveTimerRef.current);
+        notesSaveTimerRef.current = null;
+        if (repo && current) {
+          void repo.saveActiveSession(
+            current.status === 'running' ? heartbeat(current, Date.now()) : current,
+          );
+        }
+      } else if (repo && current && current.status === 'running') {
+        void repo.saveActiveSession(heartbeat(current, Date.now()));
+      }
+      if (persistenceErrorRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       if (notesSaveTimerRef.current) {
         clearTimeout(notesSaveTimerRef.current);
       }
@@ -446,8 +634,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const sessions = useMemo(
-    () => allSessions.filter((s) => activeExamDisciplineIds.has(s.disciplineId)),
-    [allSessions, activeExamDisciplineIds],
+    () =>
+      allSessions.filter((s) => {
+        if (activeExamDisciplineIds.has(s.disciplineId)) return true;
+        if (!activeExam) return true;
+        return disciplineExamMap[s.disciplineId] === activeExam.id;
+      }),
+    [allSessions, activeExamDisciplineIds, activeExam, disciplineExamMap],
   );
 
   const errors = useMemo(
@@ -628,27 +821,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     ) => {
       const repo = repoRef.current!;
       const currentCount = disciplines.length;
-      const createdList: Discipline[] = [];
-
-      for (let i = 0; i < templates.length; i++) {
-        const tpl = templates[i];
-        const disc = instantiateTrailTemplate(tpl, {
+      const createdList: Discipline[] = templates.map((tpl, i) =>
+        instantiateTrailTemplate(tpl, {
           examId: activeExam?.id ?? DEFAULT_EXAM_ID,
           sortOrder: currentCount + i,
           inCycle: options?.inCycle ?? false,
-        });
-        await repo.saveDiscipline(disc, `Trilha "${disc.name}" adicionada.`);
-        createdList.push(disc);
-      }
+        }),
+      );
 
-      if (createdList[0]) {
-        await repo.setActiveDisciplineId(createdList[0].id);
-      }
-      syncFromRepo();
-      notify(`${createdList.length} trilhas adicionadas com sucesso!`, 'success');
+      await runPersisted(
+        async () => {
+          await repo.saveDisciplinesBatch(createdList, {
+            activeDisciplineId: createdList[0]?.id ?? null,
+            summaryBuilder: (d) => `Trilha "${d.name}" adicionada.`,
+          });
+          syncFromRepo();
+          notify(`${createdList.length} trilhas adicionadas com sucesso!`, 'success');
+        },
+        'Falha ao salvar trilhas do catálogo.',
+      );
       return createdList;
     },
-    [activeExam?.id, disciplines.length, notify, syncFromRepo],
+    [activeExam?.id, disciplines.length, notify, runPersisted, syncFromRepo],
   );
 
   const addDisciplinesFromEdital = useCallback(
@@ -659,31 +853,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const repo = repoRef.current!;
       const selected = drafts.filter((d) => d.selected && d.name.trim().length > 0);
       const currentCount = disciplines.length;
-      const createdList: Discipline[] = [];
-
-      for (let i = 0; i < selected.length; i++) {
-        const disc = instantiateParsedDiscipline(selected[i], {
+      const createdList: Discipline[] = selected.map((draft, i) =>
+        instantiateParsedDiscipline(draft, {
           examId: activeExam?.id ?? DEFAULT_EXAM_ID,
           sortOrder: currentCount + i,
           inCycle: options?.inCycle ?? false,
-        });
-        await repo.saveDiscipline(disc, `Trilha "${disc.name}" gerada via edital.`);
-        createdList.push(disc);
-      }
+        }),
+      );
 
-      if (createdList[0]) {
-        await repo.setActiveDisciplineId(createdList[0].id);
-      }
-      syncFromRepo();
-      if (createdList.length > 0) {
-        notify(
-          `${createdList.length} trilha${createdList.length === 1 ? '' : 's'} gerada${createdList.length === 1 ? '' : 's'} a partir do edital!`,
-          'success',
-        );
-      }
+      await runPersisted(
+        async () => {
+          await repo.saveDisciplinesBatch(createdList, {
+            activeDisciplineId: createdList[0]?.id ?? null,
+            summaryBuilder: (d) => `Trilha "${d.name}" gerada via edital.`,
+          });
+          syncFromRepo();
+          if (createdList.length > 0) {
+            notify(
+              `${createdList.length} trilha${createdList.length === 1 ? '' : 's'} gerada${createdList.length === 1 ? '' : 's'} a partir do edital!`,
+              'success',
+            );
+          }
+        },
+        'Falha ao salvar trilhas geradas do edital.',
+      );
       return createdList;
     },
-    [activeExam?.id, disciplines.length, notify, syncFromRepo],
+    [activeExam?.id, disciplines.length, notify, runPersisted, syncFromRepo],
   );
 
   const addCustomDiscipline = useCallback(
@@ -717,32 +913,115 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateDiscipline = useCallback(
     async (discipline: Discipline, summary?: string) => {
-      await repoRef.current?.saveDiscipline(discipline, summary);
-      syncFromRepo();
+      await runPersisted(
+        async () => {
+          await repoRef.current?.saveDiscipline(discipline, summary);
+          syncFromRepo();
+        },
+        'Falha ao salvar alterações da disciplina.',
+      );
     },
-    [syncFromRepo],
+    [runPersisted, syncFromRepo],
+  );
+
+  const archiveDiscipline = useCallback(
+    async (disciplineId: string) => {
+      const target =
+        disciplines.find((d) => d.id === disciplineId) ??
+        allDisciplines.find((d) => d.id === disciplineId);
+      if (!target) return;
+      await runPersisted(
+        async () => {
+          if (activeSession?.disciplineId === disciplineId) {
+            await repoRef.current?.saveActiveSession(null);
+          }
+          await repoRef.current?.archiveDiscipline(disciplineId, target.name);
+          syncFromRepo();
+          notify(
+            `Disciplina "${target.name}" arquivada. Suas horas e sequência foram preservadas.`,
+            'info',
+          );
+        },
+        'Falha ao arquivar disciplina.',
+      );
+    },
+    [activeSession?.disciplineId, allDisciplines, disciplines, notify, runPersisted, syncFromRepo],
   );
 
   const deleteDiscipline = useCallback(
     async (disciplineId: string) => {
-      const target = disciplines.find((d) => d.id === disciplineId);
+      const target =
+        disciplines.find((d) => d.id === disciplineId) ??
+        allDisciplines.find((d) => d.id === disciplineId);
       if (!target) return;
-      if (activeSession?.disciplineId === disciplineId) {
-        await repoRef.current?.saveActiveSession(null);
-      }
-      await repoRef.current?.deleteDiscipline(disciplineId, target.name);
-      syncFromRepo();
-      notify(`Disciplina "${target.name}" removida.`, 'info');
+      await runPersisted(
+        async () => {
+          if (activeSession?.disciplineId === disciplineId) {
+            await repoRef.current?.saveActiveSession(null);
+          }
+          await repoRef.current?.deleteDiscipline(disciplineId, target.name);
+          syncFromRepo();
+          notify(`Disciplina "${target.name}" removida.`, 'info');
+        },
+        'Falha ao remover disciplina.',
+      );
     },
-    [activeSession?.disciplineId, disciplines, notify, syncFromRepo],
+    [activeSession?.disciplineId, allDisciplines, disciplines, notify, runPersisted, syncFromRepo],
+  );
+
+  const addModuleToLevel = useCallback(
+    async (disciplineId: string, levelId: string, title: string) => {
+      const trimmed = title.trim();
+      if (!trimmed) return;
+      const disc = disciplines.find((d) => d.id === disciplineId);
+      if (!disc) return;
+      const updatedDisc: Discipline = {
+        ...disc,
+        levels: disc.levels.map((lvl) =>
+          lvl.id === levelId
+            ? {
+                ...lvl,
+                modules: [
+                  ...lvl.modules,
+                  {
+                    id: uid('mod'),
+                    levelId,
+                    disciplineId,
+                    title: trimmed,
+                    sortOrder: lvl.modules.length,
+                    contents: [],
+                  },
+                ],
+              }
+            : lvl,
+        ),
+      };
+      await runPersisted(
+        async () => {
+          await repoRef.current?.saveDiscipline(
+            updatedDisc,
+            `Módulo "${trimmed}" adicionado em ${disc.name}.`,
+          );
+          syncFromRepo();
+          notify(`Módulo "${trimmed}" adicionado.`, 'success');
+        },
+        'Falha ao adicionar módulo.',
+      );
+    },
+    [disciplines, notify, runPersisted, syncFromRepo],
   );
 
   const updateContentNode = useCallback(
     async (_disciplineId: string, content: ContentNode, logSummary?: string) => {
-      await repoRef.current?.saveContentNode(content, logSummary);
-      syncFromRepo();
+      await runPersisted(
+        async () => {
+          await repoRef.current?.saveContentNode(content, logSummary);
+          syncFromRepo();
+        },
+        'Falha ao salvar alterações do conteúdo.',
+      );
     },
-    [syncFromRepo],
+    [runPersisted, syncFromRepo],
   );
 
   const addContentToModule = useCallback(
@@ -801,11 +1080,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const deleteContentNode = useCallback(
     async (_disciplineId: string, content: ContentNode) => {
-      await repoRef.current?.deleteContentNode(content);
-      syncFromRepo();
-      notify(`Conteúdo "${content.title}" removido.`, 'info');
+      await runPersisted(
+        async () => {
+          const current = activeSessionRef.current;
+          if (current?.contentId === content.id) {
+            const detached: ActiveSession = {
+              ...current,
+              contentId: null,
+              contentTitle: null,
+            };
+            activeSessionRef.current = detached;
+            await repoRef.current?.saveActiveSession(detached);
+          }
+          await repoRef.current?.deleteContentNode(content);
+          syncFromRepo();
+          notify(`Conteúdo "${content.title}" removido.`, 'info');
+        },
+        'Falha ao remover conteúdo.',
+      );
     },
-    [notify, syncFromRepo],
+    [notify, runPersisted, syncFromRepo],
   );
 
   const updateCycleSettings = useCallback(
@@ -911,6 +1205,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [activeSession, cycleState, notify, syncFromRepo],
   );
 
+  const startFreeSession = useCallback(
+    async (disciplineId: string, plannedMinutesArg?: number): Promise<boolean> => {
+      if (activeSession) {
+        notify(
+          'Finalize ou descarte a sessão atual antes de iniciar outra.',
+          'warning',
+        );
+        return false;
+      }
+      const disc =
+        disciplines.find((d) => d.id === disciplineId) ??
+        allDisciplines.find((d) => d.id === disciplineId);
+      if (!disc) return false;
+      const defaultMinutes =
+        disc.sessionMinutesOverride ?? cycleSettings.sessionMinutes;
+      const plannedMinutes =
+        plannedMinutesArg !== undefined && Number.isFinite(plannedMinutesArg)
+          ? Math.max(1, Math.min(360, Math.round(plannedMinutesArg)))
+          : defaultMinutes;
+      const nowMs = Date.now();
+      const session: ActiveSession = {
+        id: uid('sess'),
+        origin: 'livre',
+        disciplineId: disc.id,
+        disciplineName: disc.name,
+        contentId: null,
+        contentTitle: null,
+        blockIndex: -1,
+        cycleNumber: 0,
+        plannedMinutes,
+        status: 'running',
+        startedAt: new Date(nowMs).toISOString(),
+        accumulatedMs: 0,
+        lastResumedAt: nowMs,
+        lastHeartbeatAt: nowMs,
+        notes: '',
+      };
+      await repoRef.current?.saveActiveSession(session);
+      syncFromRepo();
+      notify(`Estudo livre iniciado em "${disc.name}".`, 'info');
+      return true;
+    },
+    [
+      activeSession,
+      allDisciplines,
+      cycleSettings.sessionMinutes,
+      disciplines,
+      notify,
+      syncFromRepo,
+    ],
+  );
+
   const startTrailSessionForContent = useCallback(
     async (disciplineId: string, contentId: string) => {
       if (activeSession) {
@@ -973,9 +1319,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         return;
       }
-      const matchingBlock = cycleState.plan?.blocks.find(
-        (b) => b.disciplineId === disciplineId,
-      );
+      const allBlocks = cycleState.plan?.blocks ?? [];
+      const matchingBlock =
+        allBlocks
+          .slice(cycleState.position)
+          .find((b) => b.disciplineId === disciplineId) ??
+        allBlocks.find((b) => b.disciplineId === disciplineId);
       if (!matchingBlock) {
         notify(
           'Esta disciplina não está incluída no ciclo de estudos. Iniciando sessão pela Trilha.',
@@ -990,6 +1339,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     [
       activeSession,
       cycleState.plan,
+      cycleState.position,
       disciplines,
       notify,
       startBlockSession,
@@ -1024,7 +1374,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       notesSaveTimerRef.current = setTimeout(() => {
         const latest = activeSessionRef.current;
         if (latest) {
-          void repoRef.current?.saveActiveSession(latest).catch(() => {
+          void repoRef.current?.saveActiveSession(latest).catch((err) => {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : 'Falha ao salvar anotações da sessão em disco.';
+            setPersistenceError(msg);
             notify('Falha ao salvar anotações da sessão em disco.', 'error');
           });
         }
@@ -1038,11 +1393,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       clearTimeout(notesSaveTimerRef.current);
       notesSaveTimerRef.current = null;
     }
-    const isTrail = activeSession?.origin === 'trilha';
+    const isDetached =
+      activeSession?.origin === 'trilha' || activeSession?.origin === 'livre';
     await repoRef.current?.saveActiveSession(null);
     syncFromRepo();
     notify(
-      isTrail
+      isDetached
         ? 'Sessão descartada.'
         : 'Sessão descartada sem alterar o ciclo.',
       'info',
@@ -1057,7 +1413,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         clearTimeout(notesSaveTimerRef.current);
         notesSaveTimerRef.current = null;
       }
-      const origin = session.origin === 'trilha' ? 'trilha' : 'ciclo';
+      const origin: StudySessionOrigin =
+        session.origin === 'trilha' || session.origin === 'livre'
+          ? session.origin
+          : 'ciclo';
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const rawMinutes = Math.round(elapsedMs(session, nowMs) / 60_000);
@@ -1116,14 +1475,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       const nextCycleState = shouldAdvanceCycle
         ? advanceCycleState(targetCycleState)
         : null;
-      await repoRef.current?.finishStudySession({
-        record,
-        nextCycleState,
-        linkedContent,
-        examId: targetExamId,
-      });
-      syncFromRepo();
-      notify('Sessão registrada no histórico.', 'success');
+      await runPersisted(
+        async () => {
+          await repoRef.current?.finishStudySession({
+            record,
+            nextCycleState,
+            linkedContent,
+            examId: targetExamId,
+          });
+          syncFromRepo();
+          notify('Sessão registrada no histórico.', 'success');
+        },
+        'Falha ao registrar sessão de estudo em disco.',
+      );
     },
     [
       activeExam?.id,
@@ -1132,17 +1496,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       cycleState,
       examCycles,
       notify,
+      runPersisted,
       syncFromRepo,
     ],
   );
 
   const skipCurrentBlock = useCallback(async () => {
+    if (activeSessionRef.current) {
+      notify(
+        'Finalize ou descarte a sessão em andamento antes de pular o bloco.',
+        'warning',
+      );
+      return;
+    }
     const blocks = cycleState.plan?.blocks ?? [];
     const block = blocks[cycleState.position];
     if (!block) return;
     const nowIso = new Date().toISOString();
     const record: SessionRecord = {
       id: uid('sess'),
+      origin: 'ciclo',
       disciplineId: block.disciplineId,
       disciplineName: block.disciplineName,
       disciplineTheme: block.theme,
@@ -1161,14 +1534,140 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       syncStatus: 'pending',
     };
     const nextCycleState = advanceCycleState(cycleState);
-    await repoRef.current?.finishStudySession({
-      record,
-      nextCycleState,
-      linkedContent: null,
-    });
-    syncFromRepo();
-    notify(`Bloco de ${block.disciplineName} pulado.`, 'info');
-  }, [advanceCycleState, cycleState, notify, syncFromRepo]);
+    await runPersisted(
+      async () => {
+        await repoRef.current?.finishStudySession({
+          record,
+          nextCycleState,
+          linkedContent: null,
+          examId: activeExam?.id,
+        });
+        syncFromRepo();
+        notify(`Bloco de ${block.disciplineName} pulado.`, 'info');
+      },
+      'Falha ao pular bloco do ciclo.',
+    );
+  }, [activeExam?.id, advanceCycleState, cycleState, notify, runPersisted, syncFromRepo]);
+
+  const addManualSession = useCallback(
+    async (input: {
+      disciplineId: string;
+      studiedMinutes: number;
+      endedAtIso?: string;
+      notes?: string;
+      contentId?: string | null;
+    }): Promise<Result<void>> => {
+      const disc =
+        disciplines.find((d) => d.id === input.disciplineId) ??
+        allDisciplines.find((d) => d.id === input.disciplineId);
+      if (!disc) return { ok: false, error: 'Selecione uma disciplina válida.' };
+      if (!Number.isFinite(input.studiedMinutes) || input.studiedMinutes < 1 || input.studiedMinutes > 1440) {
+        return { ok: false, error: 'Informe um tempo entre 1 e 1440 minutos.' };
+      }
+      const minutes = Math.round(input.studiedMinutes);
+      const endDate = input.endedAtIso ? new Date(input.endedAtIso) : new Date();
+      const validEnd = Number.isNaN(endDate.getTime()) ? new Date() : endDate;
+      const startDate = new Date(validEnd.getTime() - minutes * 60_000);
+      const nowIso = new Date().toISOString();
+
+      let linkedContent: ContentNode | null = null;
+      if (input.contentId) {
+        for (const l of disc.levels) {
+          for (const m of l.modules) {
+            const found = m.contents.find((c) => c.id === input.contentId);
+            if (found) linkedContent = found;
+          }
+        }
+      }
+
+      const record: SessionRecord = {
+        id: uid('sess'),
+        origin: linkedContent ? 'trilha' : 'livre',
+        disciplineId: disc.id,
+        disciplineName: disc.name,
+        disciplineTheme: disc.theme,
+        contentId: linkedContent?.id ?? null,
+        contentTitle: linkedContent?.title ?? null,
+        cycleNumber: 0,
+        blockIndex: -1,
+        startedAt: startDate.toISOString(),
+        endedAt: validEnd.toISOString(),
+        plannedMinutes: minutes,
+        studiedMinutes: minutes,
+        status: 'completed',
+        notes: input.notes?.trim() ?? '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        syncStatus: 'pending',
+      };
+
+      const saved = await runPersisted(
+        async () => {
+          await repoRef.current?.finishStudySession({
+            record,
+            nextCycleState: null,
+            linkedContent,
+            examId: disc.examId,
+          });
+          syncFromRepo();
+          notify(`Sessão manual de ${minutes} min registrada.`, 'success');
+          return true;
+        },
+        'Falha ao registrar sessão manual.',
+      );
+      return saved
+        ? { ok: true, value: undefined }
+        : { ok: false, error: 'Não foi possível salvar a sessão manual.' };
+    },
+    [allDisciplines, disciplines, notify, runPersisted, syncFromRepo],
+  );
+
+  const updateStudySession = useCallback(
+    async (sessionId: string, patch: { studiedMinutes: number; notes: string }) => {
+      await runPersisted(
+        async () => {
+          await repoRef.current?.updateStudySession(sessionId, patch);
+          syncFromRepo();
+          notify('Sessão atualizada.', 'success');
+        },
+        'Falha ao atualizar sessão.',
+      );
+    },
+    [notify, runPersisted, syncFromRepo],
+  );
+
+  const deleteStudySession = useCallback(
+    async (sessionId: string) => {
+      await runPersisted(
+        async () => {
+          await repoRef.current?.deleteStudySession(sessionId);
+          syncFromRepo();
+          notify('Sessão removida do histórico.', 'info');
+        },
+        'Falha ao remover sessão.',
+      );
+    },
+    [notify, runPersisted, syncFromRepo],
+  );
+
+  const setWeeklyGoalMinutes = useCallback(
+    async (minutes: number) => {
+      await runPersisted(
+        async () => {
+          await repoRef.current?.setWeeklyGoalMinutes(minutes);
+          setWeeklyGoalMinutesState(repoRef.current?.getWeeklyGoalMinutes() ?? 0);
+          notify(
+            minutes > 0
+              ? 'Meta semanal de estudos atualizada.'
+              : 'Meta semanal desativada.',
+            'success',
+          );
+        },
+        'Falha ao salvar meta semanal.',
+      );
+    },
+    [notify, runPersisted],
+  );
 
   const registerError = useCallback(
     async (input: {
@@ -1184,23 +1683,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }): Promise<Result<ErrorRecord>> => {
       const check = validateErrorInput(input);
       if (!check.ok) return check;
-      const res = await repoRef.current!.addErrorRecord(input);
+      const res = await runPersisted(
+        () => repoRef.current!.addErrorRecord(input),
+        'Falha ao registrar erro no caderno.',
+      );
+      if (!res) {
+        return { ok: false, error: 'Não foi possível salvar o erro em disco.' };
+      }
       if (res.ok) {
         syncFromRepo();
         notify('Erro registrado no caderno.', 'success');
       }
       return res;
     },
-    [notify, syncFromRepo],
+    [notify, runPersisted, syncFromRepo],
   );
 
   const updateError = useCallback(
     async (record: ErrorRecord) => {
-      await repoRef.current?.updateErrorRecord(record);
-      syncFromRepo();
-      notify('Registro de erro atualizado.', 'success');
+      await runPersisted(
+        async () => {
+          await repoRef.current?.updateErrorRecord(record);
+          syncFromRepo();
+          notify('Registro de erro atualizado.', 'success');
+        },
+        'Falha ao atualizar registro de erro.',
+      );
     },
-    [notify, syncFromRepo],
+    [notify, runPersisted, syncFromRepo],
   );
 
   const submitErrorReview = useCallback(
@@ -1210,34 +1720,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       action: ErrorReviewEntry['action'] = 'revisao_2_ciclo',
       notes?: string,
     ) => {
-      await repoRef.current?.submitErrorReview({
-        error,
-        newPriority,
-        action,
-        notes,
-      });
-      syncFromRepo();
-      notify('Revisão registrada.', 'success');
+      await runPersisted(
+        async () => {
+          await repoRef.current?.submitErrorReview({
+            error,
+            newPriority,
+            action,
+            notes,
+          });
+          syncFromRepo();
+          notify('Revisão registrada.', 'success');
+        },
+        'Falha ao registrar revisão.',
+      );
     },
-    [notify, syncFromRepo],
+    [notify, runPersisted, syncFromRepo],
   );
 
   const deleteError = useCallback(
     async (error: ErrorRecord) => {
-      await repoRef.current?.deleteErrorRecord(error);
-      syncFromRepo();
-      notify('Erro removido do caderno.', 'info');
+      await runPersisted(
+        async () => {
+          await repoRef.current?.deleteErrorRecord(error);
+          syncFromRepo();
+          notify('Erro removido do caderno.', 'info');
+        },
+        'Falha ao remover registro de erro.',
+      );
     },
-    [notify, syncFromRepo],
+    [notify, runPersisted, syncFromRepo],
   );
 
   const updateUserName = useCallback(
     async (name: string) => {
-      await repoRef.current?.updateUserName(name);
-      syncFromRepo();
-      notify('Perfil atualizado.', 'success');
+      await runPersisted(
+        async () => {
+          await repoRef.current?.updateUserName(name);
+          syncFromRepo();
+          notify('Perfil atualizado.', 'success');
+        },
+        'Falha ao atualizar perfil.',
+      );
     },
-    [notify, syncFromRepo],
+    [notify, runPersisted, syncFromRepo],
   );
 
   const exportJsonBackup = useCallback(async () => {
@@ -1370,93 +1895,205 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const resetAllData = useCallback(async () => {
-    await repoRef.current?.resetAll();
-    syncFromRepo();
-    notify('Dados restaurados para o estado inicial.', 'info');
-  }, [notify, syncFromRepo]);
+    if (notesSaveTimerRef.current) {
+      clearTimeout(notesSaveTimerRef.current);
+      notesSaveTimerRef.current = null;
+    }
+    await runPersisted(
+      async () => {
+        await repoRef.current?.resetAll();
+        syncFromRepo();
+        notify('Dados restaurados para o estado inicial.', 'info');
+      },
+      'Falha ao restaurar estado inicial.',
+    );
+  }, [notify, runPersisted, syncFromRepo]);
 
-  const value: AppContextValue = {
-    ready,
-    loadError,
-    activeTab,
-    setActiveTab,
-    meta,
-    exams,
-    activeExam,
-    allDisciplines,
-    disciplines,
-    activeDiscipline,
-    cycleSettings,
-    cycleState,
-    totalCompletedCycles,
-    activeSession,
-    allSessions,
-    sessions,
-    allErrors,
-    errors,
-    operationLogs,
-    syncSummary,
-    dbLocationLabel,
-    isDesktop: backendRef.current?.isDesktop ?? false,
-    toasts,
-    dismissToast,
-    notify,
-    selectedContentForDrawer,
-    setSelectedContentForDrawer,
-    errorPrefill,
-    clearErrorPrefill,
-    errorsAllDisciplines,
-    setErrorsAllDisciplines,
-    openContentInTrail,
-    openRegisterErrorForContent,
-    startTrailSessionForContent,
-    startCycleSessionForContent,
-    selectActiveExam,
-    addExam,
-    updateExam,
-    deleteExam,
-    selectActiveDiscipline,
-    addDisciplineFromTemplate,
-    addDisciplinesFromTemplates,
-    addDisciplinesFromEdital,
-    addCustomDiscipline,
-    updateDiscipline,
-    deleteDiscipline,
-    updateContentNode,
-    addContentToModule,
-    deleteContentNode,
-    updateCycleSettings,
-    jumpToCycleBlock,
-    advanceCycleBlock,
-    restartCycle,
-    startBlockSession,
-    pauseActiveSession,
-    resumeActiveSession,
-    setActiveSessionNotes,
-    discardActiveSession,
-    finishActiveSession,
-    skipCurrentBlock,
-    registerError,
-    updateError,
-    submitErrorReview,
-    deleteError,
-    evaluatedCards,
-    cardsEnabled,
-    setCardsEnabled,
-    updateUserName,
-    exportJsonBackup,
-    exportSqliteBackup,
-    restoreBackupJson,
-    restoreBackupSqlite,
-    revealDataFolder,
-    resetAllData,
-  };
+  const isDesktop = backendRef.current?.isDesktop ?? false;
+
+  const value: AppContextValue = useMemo(
+    () => ({
+      ready,
+      loadError,
+      persistenceError,
+      retryPersist,
+      activeTab,
+      setActiveTab,
+      meta,
+      exams,
+      activeExam,
+      allDisciplines,
+      disciplines,
+      activeDiscipline,
+      cycleSettings,
+      cycleState,
+      totalCompletedCycles,
+      activeSession,
+      allSessions,
+      sessions,
+      allErrors,
+      errors,
+      operationLogs,
+      syncSummary,
+      dbLocationLabel,
+      isDesktop,
+      toasts,
+      dismissToast,
+      notify,
+      selectedContentForDrawer,
+      setSelectedContentForDrawer,
+      errorPrefill,
+      clearErrorPrefill,
+      errorsAllDisciplines,
+      setErrorsAllDisciplines,
+      openContentInTrail,
+      openRegisterErrorForContent,
+      startTrailSessionForContent,
+      startCycleSessionForContent,
+      selectActiveExam,
+      addExam,
+      updateExam,
+      deleteExam,
+      selectActiveDiscipline,
+      addDisciplineFromTemplate,
+      addDisciplinesFromTemplates,
+      addDisciplinesFromEdital,
+      addCustomDiscipline,
+      updateDiscipline,
+      archiveDiscipline,
+      deleteDiscipline,
+      addModuleToLevel,
+      updateContentNode,
+      addContentToModule,
+      deleteContentNode,
+      updateCycleSettings,
+      jumpToCycleBlock,
+      advanceCycleBlock,
+      restartCycle,
+      startBlockSession,
+      startFreeSession,
+      pauseActiveSession,
+      resumeActiveSession,
+      setActiveSessionNotes,
+      discardActiveSession,
+      finishActiveSession,
+      skipCurrentBlock,
+      addManualSession,
+      updateStudySession,
+      deleteStudySession,
+      registerError,
+      updateError,
+      submitErrorReview,
+      deleteError,
+      evaluatedCards,
+      cardsEnabled,
+      setCardsEnabled,
+      themeMode,
+      setThemeMode,
+      toggleThemeMode,
+      weeklyGoalMinutes,
+      setWeeklyGoalMinutes,
+      updateUserName,
+      exportJsonBackup,
+      exportSqliteBackup,
+      restoreBackupJson,
+      restoreBackupSqlite,
+      revealDataFolder,
+      resetAllData,
+    }),
+    [
+      ready,
+      loadError,
+      persistenceError,
+      retryPersist,
+      activeTab,
+      meta,
+      exams,
+      activeExam,
+      allDisciplines,
+      disciplines,
+      activeDiscipline,
+      cycleSettings,
+      cycleState,
+      totalCompletedCycles,
+      activeSession,
+      allSessions,
+      sessions,
+      allErrors,
+      errors,
+      operationLogs,
+      syncSummary,
+      dbLocationLabel,
+      isDesktop,
+      toasts,
+      dismissToast,
+      notify,
+      selectedContentForDrawer,
+      errorPrefill,
+      clearErrorPrefill,
+      errorsAllDisciplines,
+      openContentInTrail,
+      openRegisterErrorForContent,
+      startTrailSessionForContent,
+      startCycleSessionForContent,
+      selectActiveExam,
+      addExam,
+      updateExam,
+      deleteExam,
+      selectActiveDiscipline,
+      addDisciplineFromTemplate,
+      addDisciplinesFromTemplates,
+      addDisciplinesFromEdital,
+      addCustomDiscipline,
+      updateDiscipline,
+      archiveDiscipline,
+      deleteDiscipline,
+      addModuleToLevel,
+      updateContentNode,
+      addContentToModule,
+      deleteContentNode,
+      updateCycleSettings,
+      jumpToCycleBlock,
+      advanceCycleBlock,
+      restartCycle,
+      startBlockSession,
+      startFreeSession,
+      pauseActiveSession,
+      resumeActiveSession,
+      setActiveSessionNotes,
+      discardActiveSession,
+      finishActiveSession,
+      skipCurrentBlock,
+      addManualSession,
+      updateStudySession,
+      deleteStudySession,
+      registerError,
+      updateError,
+      submitErrorReview,
+      deleteError,
+      evaluatedCards,
+      cardsEnabled,
+      setCardsEnabled,
+      themeMode,
+      setThemeMode,
+      toggleThemeMode,
+      weeklyGoalMinutes,
+      setWeeklyGoalMinutes,
+      updateUserName,
+      exportJsonBackup,
+      exportSqliteBackup,
+      restoreBackupJson,
+      restoreBackupSqlite,
+      revealDataFolder,
+      resetAllData,
+    ],
+  );
 
   return (
     <AppContext.Provider value={value}>
-      <TimerContext.Provider value={elapsedSessionMs}>
+      <SessionTimerProvider activeSession={activeSession}>
         {children}
-      </TimerContext.Provider>
+      </SessionTimerProvider>
     </AppContext.Provider>
   );
 };

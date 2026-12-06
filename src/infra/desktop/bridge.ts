@@ -7,6 +7,11 @@ export interface DesktopBridge {
     error?: string;
   }>;
   saveDbBytes: (bytesArray: Uint8Array | number[]) => Promise<{ ok: boolean; error?: string }>;
+  createDbSnapshot?: (label?: string) => Promise<{
+    ok: boolean;
+    snapshotPath?: string | null;
+    error?: string;
+  }>;
   quarantineDb: () => Promise<{
     ok: boolean;
     quarantinedPath?: string | null;
@@ -41,33 +46,60 @@ declare global {
 const IDB_NAME = 'totalcontrole_sqlite_store';
 const IDB_STORE = 'db_files';
 const IDB_KEY = 'main_sqlite';
+const IDB_BACKUP_KEY = 'backup_sqlite';
+
+let idbConnectionPromise: Promise<IDBDatabase> | null = null;
 
 function openIdb(): Promise<IDBDatabase> {
+  if (!idbConnectionPromise) {
+    idbConnectionPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          idbConnectionPromise = null;
+        };
+        db.onclose = () => {
+          idbConnectionPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        idbConnectionPromise = null;
+        reject(req.error);
+      };
+    });
+  }
+  return idbConnectionPromise;
+}
+
+async function idbGetKey(key: string): Promise<Uint8Array | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  const db = await openIdb();
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).get(key);
+    req.onsuccess = () => {
+      const res = req.result;
+      if (res instanceof Uint8Array) resolve(res);
+      else if (res instanceof ArrayBuffer) resolve(new Uint8Array(res));
+      else resolve(null);
     };
-    req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
 async function idbGet(): Promise<Uint8Array | null> {
-  if (typeof indexedDB === 'undefined') return null;
-  const db = await openIdb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, 'readonly');
-    const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-    req.onsuccess = () => {
-      const res = req.result;
-      resolve(res instanceof Uint8Array ? res : null);
-    };
-    req.onerror = () => reject(req.error);
-  });
+  const main = await idbGetKey(IDB_KEY);
+  if (main) return main;
+  return idbGetKey(IDB_BACKUP_KEY);
 }
 
 async function idbSetKey(key: string, bytes: Uint8Array): Promise<void> {
@@ -82,7 +114,20 @@ async function idbSetKey(key: string, bytes: Uint8Array): Promise<void> {
 }
 
 async function idbSet(bytes: Uint8Array): Promise<void> {
-  await idbSetKey(IDB_KEY, bytes);
+  if (typeof indexedDB === 'undefined') return;
+  const previous = await idbGetKey(IDB_KEY).catch(() => null);
+  const db = await openIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    const store = tx.objectStore(IDB_STORE);
+    if (previous) {
+      store.put(previous, IDB_BACKUP_KEY);
+    }
+    store.put(bytes, IDB_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 function toUint8Array(raw: Uint8Array | number[] | null | undefined): Uint8Array | null {
@@ -105,6 +150,10 @@ export interface StorageBackend {
   isDesktop: boolean;
   loadBytes(): Promise<Uint8Array | null>;
   saveBytes(bytes: Uint8Array): Promise<void>;
+  createPreRestoreSnapshot?(
+    currentBytes?: Uint8Array | null,
+    label?: string,
+  ): Promise<string | null>;
   quarantineCorrupt?(corruptBytes?: Uint8Array | null): Promise<{
     quarantinedPath?: string | null;
     backupBytes: Uint8Array | null;
@@ -134,6 +183,11 @@ export function createStorageBackend(): StorageBackend {
         if (!res.ok) {
           throw new Error(res.error || 'Falha ao salvar banco SQLite em disco.');
         }
+      },
+      async createPreRestoreSnapshot(_currentBytes, label = 'pre-restore') {
+        if (!desktop.createDbSnapshot) return null;
+        const res = await desktop.createDbSnapshot(label);
+        return res.ok ? (res.snapshotPath ?? null) : null;
       },
       async quarantineCorrupt() {
         const res = await desktop.quarantineDb();
@@ -173,14 +227,22 @@ export function createStorageBackend(): StorageBackend {
     async saveBytes(bytes) {
       await idbSet(bytes);
     },
+    async createPreRestoreSnapshot(currentBytes, label = 'pre-restore') {
+      if (!currentBytes) return null;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const key = `${label}_sqlite_${stamp}`;
+      await idbSetKey(key, currentBytes);
+      return `IndexedDB:${key}`;
+    },
     async quarantineCorrupt(corruptBytes) {
+      const backupBytes = await idbGetKey(IDB_BACKUP_KEY).catch(() => null);
       if (corruptBytes) {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const key = `corrupt_sqlite_${stamp}`;
         await idbSetKey(key, corruptBytes);
-        return { quarantinedPath: `IndexedDB:${key}`, backupBytes: null };
+        return { quarantinedPath: `IndexedDB:${key}`, backupBytes };
       }
-      return { quarantinedPath: null, backupBytes: null };
+      return { quarantinedPath: null, backupBytes };
     },
     async getLocationLabel() {
       return 'IndexedDB local (navegador)';
@@ -209,6 +271,7 @@ export class MemoryStorageBackend implements StorageBackend {
   isDesktop = false;
   private bytes: Uint8Array | null = null;
   public quarantinedCount = 0;
+  public snapshots: Array<{ label: string; bytes: Uint8Array }> = [];
 
   async loadBytes(): Promise<Uint8Array | null> {
     return this.bytes ? new Uint8Array(this.bytes) : null;
@@ -216,6 +279,16 @@ export class MemoryStorageBackend implements StorageBackend {
 
   async saveBytes(bytes: Uint8Array): Promise<void> {
     this.bytes = new Uint8Array(bytes);
+  }
+
+  async createPreRestoreSnapshot(
+    currentBytes?: Uint8Array | null,
+    label = 'pre-restore',
+  ): Promise<string | null> {
+    const src = currentBytes ?? this.bytes;
+    if (!src) return null;
+    this.snapshots.push({ label, bytes: new Uint8Array(src) });
+    return `memory:${label}-${this.snapshots.length}`;
   }
 
   async quarantineCorrupt(): Promise<{

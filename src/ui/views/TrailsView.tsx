@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
   CheckCircle2,
   Circle,
   Clock,
   FolderInput,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
+  Search,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useApp, useSessionTimer } from '../../application/AppContext';
 import { DISCIPLINE_THEMES } from '../../domain/constants';
@@ -29,6 +33,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ContentDetailDrawer } from '../components/ContentDetailDrawer';
 import { DimensionMeters } from '../components/DimensionMeters';
 import { EditalImportModal } from '../components/EditalImportModal';
+import { Modal } from '../components/ui/Modal';
 import { PageHeader } from '../components/ui/PageHeader';
 import { TimerReadout } from '../components/ui/TimerReadout';
 
@@ -56,10 +61,14 @@ export const TrailsView: React.FC = () => {
     addDisciplinesFromTemplates,
     addCustomDiscipline,
     updateDiscipline,
+    archiveDiscipline,
     deleteDiscipline,
+    addModuleToLevel,
     addContentToModule,
     selectedContentForDrawer,
     setSelectedContentForDrawer,
+    setActiveTab,
+    startFreeSession,
     pauseActiveSession,
     resumeActiveSession,
     finishActiveSession,
@@ -69,11 +78,20 @@ export const TrailsView: React.FC = () => {
   const elapsedSessionMs = useSessionTimer();
 
   const [statusFilter, setStatusFilter] = useState<ContentStatus | 'todos'>('todos');
+  const [topicSearch, setTopicSearch] = useState('');
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [showEditalModal, setShowEditalModal] = useState(false);
   const [confirmDeleteDiscId, setConfirmDeleteDiscId] = useState<string | null>(null);
+  const [confirmArchiveDiscId, setConfirmArchiveDiscId] = useState<string | null>(null);
   const [confirmDiscardSession, setConfirmDiscardSession] = useState(false);
   const [showMoveModal, setShowMoveModal] = useState(false);
+  const [showEditDiscModal, setShowEditDiscModal] = useState(false);
+  const [editDiscName, setEditDiscName] = useState('');
+  const [editDiscDesc, setEditDiscDesc] = useState('');
+  const [editDiscTheme, setEditDiscTheme] = useState<DisciplineTheme>('sky');
+  const [editDiscSessionOverride, setEditDiscSessionOverride] = useState('');
+  const [addingModuleLevelId, setAddingModuleLevelId] = useState<string | null>(null);
+  const [newModuleTitle, setNewModuleTitle] = useState('');
 
   useEffect(() => {
     if (!showCatalogModal && !showMoveModal) return;
@@ -295,6 +313,39 @@ export const TrailsView: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const started = await startFreeSession(activeDiscipline.id);
+                    if (started) {
+                      setActiveTab('cycle');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-[#111827] hover:bg-[#1F2937] shadow-xs transition cursor-pointer"
+                  title="Estudar esta disciplina em modo livre, sem precisar escolher um tópico"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Estudo livre
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditDiscName(activeDiscipline.name);
+                    setEditDiscDesc(activeDiscipline.description);
+                    setEditDiscTheme(activeDiscipline.theme);
+                    setEditDiscSessionOverride(
+                      activeDiscipline.sessionMinutesOverride
+                        ? String(activeDiscipline.sessionMinutesOverride)
+                        : '',
+                    );
+                    setShowEditDiscModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-[#374151] bg-[#F3F4F6] hover:bg-[#E5E7EB] transition cursor-pointer"
+                  title="Editar nome, descrição, cor e sessão personalizada"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Editar
+                </button>
                 {exams.length > 1 && (
                   <button
                     type="button"
@@ -312,14 +363,25 @@ export const TrailsView: React.FC = () => {
                 )}
 
                 {disciplines.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteDiscId(activeDiscipline.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] transition cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Remover disciplina
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmArchiveDiscId(activeDiscipline.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-[#92400E] bg-[#FEF9EC] hover:bg-[#FEF3C7] transition cursor-pointer"
+                      title="Arquivar disciplina preservando todo o histórico de horas e sequência"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      Arquivar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteDiscId(activeDiscipline.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Remover
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -330,31 +392,54 @@ export const TrailsView: React.FC = () => {
               mastery={discMetrics.mastery}
             />
 
-            {/* Filtro de status */}
-            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#F3F4F6]">
-              <span className="text-xs text-[#6B7280] mr-1">Filtrar:</span>
-              {(
-                [
-                  { id: 'todos', label: 'Todos' },
-                  { id: 'nao_iniciado', label: 'Não iniciados' },
-                  { id: 'em_andamento', label: 'Em andamento' },
-                  { id: 'revisao', label: 'Em revisão' },
-                  { id: 'concluido', label: 'Concluídos' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setStatusFilter(f.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
-                    statusFilter === f.id
-                      ? 'bg-[#111827] text-white shadow-xs'
-                      : 'bg-[#F3F4F6] text-[#4B5563] hover:bg-[#E5E7EB]'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
+            {/* Filtro de status + busca rápida */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#F3F4F6]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-[#6B7280] mr-1">Filtrar:</span>
+                {(
+                  [
+                    { id: 'todos', label: 'Todos' },
+                    { id: 'nao_iniciado', label: 'Não iniciados' },
+                    { id: 'em_andamento', label: 'Em andamento' },
+                    { id: 'revisao', label: 'Em revisão' },
+                    { id: 'concluido', label: 'Concluídos' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
+                      statusFilter === f.id
+                        ? 'bg-[#111827] text-white shadow-xs'
+                        : 'bg-[#F3F4F6] text-[#4B5563] hover:bg-[#E5E7EB]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={topicSearch}
+                  onChange={(e) => setTopicSearch(e.target.value)}
+                  placeholder="Buscar tópico ou item do edital..."
+                  aria-label="Buscar tópico na trilha"
+                  className="w-full pl-8 pr-7 py-1.5 rounded-xl text-xs input-ambient"
+                />
+                {topicSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTopicSearch('')}
+                    aria-label="Limpar busca"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9CA3AF] hover:text-[#111827] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           </section>
 
@@ -365,25 +450,87 @@ export const TrailsView: React.FC = () => {
                 key={level.id}
                 className="rounded-[26px] surface-card p-6"
               >
-                <div className="mb-4">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7C3AED]">
-                    {level.landscapeName || 'Etapa'}
-                  </span>
-                  <h4 className="font-display text-lg font-bold text-[#111827]">
-                    {level.title}
-                  </h4>
-                  {level.subtitle && (
-                    <p className="text-xs text-[#6B7280] mt-0.5">
-                      {level.subtitle}
-                    </p>
-                  )}
+                <div className="mb-4 flex items-start justify-between gap-3">
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7C3AED]">
+                      {level.landscapeName || 'Etapa'}
+                    </span>
+                    <h4 className="font-display text-lg font-bold text-[#111827]">
+                      {level.title}
+                    </h4>
+                    {level.subtitle && (
+                      <p className="text-xs text-[#6B7280] mt-0.5">
+                        {level.subtitle}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingModuleLevelId(level.id);
+                      setNewModuleTitle('');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-[#4B5563] bg-[#F3F4F6] hover:bg-[#E5E7EB] hover:text-[#111827] transition cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Novo módulo
+                  </button>
                 </div>
+
+                {addingModuleLevelId === level.id && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!newModuleTitle.trim()) return;
+                      await addModuleToLevel(
+                        activeDiscipline.id,
+                        level.id,
+                        newModuleTitle,
+                      );
+                      setNewModuleTitle('');
+                      setAddingModuleLevelId(null);
+                    }}
+                    className="mb-4 p-3.5 rounded-2xl surface-inset flex flex-wrap items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={newModuleTitle}
+                      onChange={(e) => setNewModuleTitle(e.target.value)}
+                      placeholder="Nome do novo módulo..."
+                      className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl text-sm bg-white border border-[#EAE9E4] focus:outline-none focus:border-[#9CA3AF]"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setAddingModuleLevelId(null)}
+                      className="px-3 py-1.5 rounded-xl text-xs text-[#6B7280] hover:bg-white cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-[#111827] text-white hover:bg-[#1F2937] cursor-pointer"
+                    >
+                      Adicionar módulo
+                    </button>
+                  </form>
+                )}
 
                 <div className="space-y-4">
                   {level.modules.map((mod) => {
-                    const filtered = mod.contents.filter((c) =>
-                      statusFilter === 'todos' ? true : c.status === statusFilter,
-                    );
+                    const normQuery = normalizeText(topicSearch);
+                    const filtered = mod.contents.filter((c) => {
+                      if (statusFilter !== 'todos' && c.status !== statusFilter) {
+                        return false;
+                      }
+                      if (normQuery) {
+                        const hay = normalizeText(
+                          `${c.title} ${c.description} ${c.editalRef ?? ''}`,
+                        );
+                        if (!hay.includes(normQuery)) return false;
+                      }
+                      return true;
+                    });
                     return (
                       <div
                         key={mod.id}
@@ -815,6 +962,150 @@ export const TrailsView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <Modal
+        open={showEditDiscModal && Boolean(activeDiscipline)}
+        onClose={() => setShowEditDiscModal(false)}
+        ariaLabel="Editar disciplina"
+      >
+        {activeDiscipline && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const trimmedName = editDiscName.trim();
+              if (!trimmedName) {
+                notify('Informe o nome da disciplina.', 'warning');
+                return;
+              }
+              let overrideVal: number | null = null;
+              if (editDiscSessionOverride.trim()) {
+                const parsed = Number(editDiscSessionOverride);
+                if (!Number.isFinite(parsed) || parsed < 15 || parsed > 180) {
+                  notify('A sessão personalizada deve ficar entre 15 e 180 minutos.', 'warning');
+                  return;
+                }
+                overrideVal = Math.round(parsed);
+              }
+              await updateDiscipline(
+                {
+                  ...activeDiscipline,
+                  name: trimmedName,
+                  description: editDiscDesc.trim(),
+                  theme: editDiscTheme,
+                  sessionMinutesOverride: overrideVal,
+                },
+                `Disciplina "${trimmedName}" atualizada.`,
+              );
+              setShowEditDiscModal(false);
+              notify('Disciplina atualizada.', 'success');
+            }}
+            className="w-full max-w-md rounded-[28px] bg-white border border-[#EAE9E4] p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-lg font-bold text-[#111827]">
+                Editar disciplina
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowEditDiscModal(false)}
+                aria-label="Fechar"
+                className="w-8 h-8 rounded-full bg-[#FAFAF9] border border-[#EAE9E4] flex items-center justify-center text-[#6B7280] hover:text-[#111827] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[#4B5563] mb-1">
+                  Nome
+                </label>
+                <input
+                  type="text"
+                  value={editDiscName}
+                  onChange={(e) => setEditDiscName(e.target.value)}
+                  maxLength={80}
+                  className="w-full px-3.5 py-2 rounded-xl text-sm input-ambient"
+                  autoFocus
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#4B5563] mb-1">
+                  Descrição
+                </label>
+                <input
+                  type="text"
+                  value={editDiscDesc}
+                  onChange={(e) => setEditDiscDesc(e.target.value)}
+                  placeholder="Opcional..."
+                  className="w-full px-3.5 py-2 rounded-xl text-sm input-ambient"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#4B5563] mb-1">
+                    Cor da disciplina
+                  </label>
+                  <select
+                    value={editDiscTheme}
+                    onChange={(e) => setEditDiscTheme(e.target.value as DisciplineTheme)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#EAE9E4] bg-white text-sm text-[#111827]"
+                  >
+                    {Object.values(DISCIPLINE_THEMES).map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#4B5563] mb-1">
+                    Sessão (min, opcional)
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={180}
+                    step={5}
+                    value={editDiscSessionOverride}
+                    onChange={(e) => setEditDiscSessionOverride(e.target.value)}
+                    placeholder="Padrão do ciclo"
+                    className="w-full px-3 py-2 rounded-xl text-sm tabular-nums input-ambient"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#F3F4F6]">
+              <button
+                type="button"
+                onClick={() => setShowEditDiscModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium text-[#4B5563] hover:bg-[#F3F4F6] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#111827] hover:bg-[#1F2937] text-white cursor-pointer"
+              >
+                Salvar alterações
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmArchiveDiscId)}
+        title="Arquivar disciplina"
+        message="A disciplina sairá das trilhas ativas e do ciclo de estudos, mas todas as horas estudadas e sua sequência (streak) permanecerão preservadas nas estatísticas."
+        confirmLabel="Arquivar"
+        onCancel={() => setConfirmArchiveDiscId(null)}
+        onConfirm={async () => {
+          if (confirmArchiveDiscId) {
+            await archiveDiscipline(confirmArchiveDiscId);
+          }
+          setConfirmArchiveDiscId(null);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmDeleteDiscId)}

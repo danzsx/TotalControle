@@ -48,8 +48,10 @@ export interface ParsedDisciplineDraft {
 
 export interface ParsedEditalResult {
   disciplines: ParsedDisciplineDraft[];
+  errors: string[];
   warnings: string[];
   totalContents: number;
+  usedStandardFormat: boolean;
 }
 
 const THEME_ROTATION: DisciplineTheme[] = [
@@ -115,6 +117,7 @@ function inferDisciplineVisuals(
 
 function cleanLine(raw: string): string {
   return raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\u00a0/g, ' ')
     .replace(/[•▪◦➢►●■□]/g, ' - ')
     .replace(/\s+/g, ' ')
@@ -543,22 +546,295 @@ function formatDisciplineName(rawHeader: string): string {
   return cleaned;
 }
 
+function deduplicateModulesContents(
+  modules: ParsedModuleDraft[],
+  disciplineName: string,
+  warnings: string[],
+): ParsedModuleDraft[] {
+  const seen = new Set<string>();
+  let removed = 0;
+  const deduped = modules
+    .map((mod) => {
+      const uniqueContents = mod.contents.filter((cnt) => {
+        const key = normalizeText(cnt.title);
+        if (!key) return false;
+        if (seen.has(key)) {
+          removed++;
+          return false;
+        }
+        seen.add(key);
+        return true;
+      });
+      return { ...mod, contents: uniqueContents };
+    })
+    .filter((mod) => mod.contents.length > 0);
+
+  if (removed > 0) {
+    warnings.push(
+      `${removed} tópico${removed === 1 ? '' : 's'} duplicado${removed === 1 ? '' : 's'} removido${removed === 1 ? '' : 's'} em "${disciplineName}".`,
+    );
+  }
+  return deduped;
+}
+
+function parseStandardizedEdital(
+  rawText: string,
+  options?: { defaultDisciplineName?: string; requireDisciplineHeader?: boolean },
+): ParsedEditalResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const rawLines = rawText
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(cleanLine)
+    .filter((l) => !isNoiseLine(l));
+
+  interface StdMod {
+    title: string;
+    contents: ParsedContentDraft[];
+    explicit: boolean;
+  }
+  interface StdDisc {
+    name: string;
+    category: string;
+    modules: StdMod[];
+  }
+
+  const discs: StdDisc[] = [];
+  let currentCategory = 'Geral';
+  let currentDisc: StdDisc | null = null;
+  let currentMod: StdMod | null = null;
+  let orphanTopicsCount = 0;
+
+  const ensureDefaultDiscipline = (): StdDisc | null => {
+    if (currentDisc) return currentDisc;
+    const fallbackName = options?.defaultDisciplineName?.trim();
+    if (fallbackName) {
+      currentDisc = { name: fallbackName, category: currentCategory, modules: [] };
+      discs.push(currentDisc);
+      warnings.push(
+        `Tópicos sem "# Disciplina" foram agrupados em "${fallbackName}".`,
+      );
+      return currentDisc;
+    }
+    return null;
+  };
+
+  for (const line of rawLines) {
+    if (isGroupHeader(line)) {
+      currentCategory = formatDisciplineName(line);
+      continue;
+    }
+
+    if (/^#{3,}\s*/.test(line)) {
+      errors.push(
+        `Marcador inválido "${line.slice(0, 40)}". Use "# " para Disciplina, "## " para Módulo e "- " para Tópico.`,
+      );
+      continue;
+    }
+
+    if (/^##(?!#)/.test(line)) {
+      const modTitle = line.replace(/^##\s*/, '').trim();
+      if (!modTitle) {
+        errors.push('Há uma linha "##" sem o nome do módulo.');
+        continue;
+      }
+      const targetDisc = ensureDefaultDiscipline();
+      if (!targetDisc) {
+        errors.push(
+          `Módulo "${modTitle}" encontrado antes de qualquer disciplina ("# Nome da Disciplina").`,
+        );
+        continue;
+      }
+      currentMod = { title: modTitle, contents: [], explicit: true };
+      targetDisc.modules.push(currentMod);
+      continue;
+    }
+
+    if (/^#(?!#)/.test(line)) {
+      const discName = formatDisciplineName(line.replace(/^#\s*/, '').trim());
+      if (!discName) {
+        errors.push('Há uma linha "#" sem o nome da disciplina.');
+        continue;
+      }
+      const existing = discs.find(
+        (d) => normalizeText(d.name) === normalizeText(discName),
+      );
+      if (existing) {
+        warnings.push(
+          `Disciplina "${discName}" apareceu mais de uma vez; os módulos e tópicos foram unificados.`,
+        );
+        currentDisc = existing;
+      } else {
+        currentDisc = { name: discName, category: currentCategory, modules: [] };
+        discs.push(currentDisc);
+      }
+      currentMod = null;
+      continue;
+    }
+
+    // Linha de tópico
+    const targetDisc = ensureDefaultDiscipline();
+    if (!targetDisc) {
+      orphanTopicsCount++;
+      continue;
+    }
+
+    if (!currentMod) {
+      currentMod = {
+        title: 'Módulo 1 — Conteúdos',
+        contents: [],
+        explicit: false,
+      };
+      targetDisc.modules.push(currentMod);
+    }
+
+    let text = line;
+    let ref: string | undefined;
+    const numSub = /^(\d+\.\d+(?:\.\d+)*)[\.\)\-–—]?\s+(.+)$/.exec(line);
+    const numMain = /^(\d{1,2})[\.\)\-–—]?\s+(.+)$/.exec(line);
+    const bullet = /^(?:[-–—*]|\[[ xX]\])\s+(.+)$/.exec(line);
+
+    if (numSub) {
+      ref = `Item ${numSub[1]}`;
+      text = numSub[2].trim();
+    } else if (numMain) {
+      ref = `Item ${numMain[1]}`;
+      text = numMain[2].trim();
+    } else if (bullet) {
+      text = bullet[1].trim();
+    }
+
+    if (text.length < 2) continue;
+    currentMod.contents.push(
+      buildContentDraft({
+        ref,
+        isSubItem: false,
+        text,
+      }),
+    );
+  }
+
+  if (orphanTopicsCount > 0) {
+    errors.push(
+      `${orphanTopicsCount} tópico${orphanTopicsCount === 1 ? '' : 's'} encontrado${orphanTopicsCount === 1 ? '' : 's'} antes de qualquer disciplina. Adicione "# Nome da Disciplina" acima deles ou informe a disciplina padrão.`,
+    );
+  }
+
+  const disciplines: ParsedDisciplineDraft[] = [];
+
+  discs.forEach((d, idx) => {
+    for (const m of d.modules) {
+      if (m.explicit && m.contents.length === 0) {
+        errors.push(
+          `O módulo "${m.title}" em "${d.name}" está vazio. Adicione tópicos com "- " abaixo dele ou remova a linha "##".`,
+        );
+      }
+    }
+
+    const rawMods: ParsedModuleDraft[] = d.modules
+      .filter((m) => m.contents.length > 0)
+      .map((m) => ({
+        id: uid('mod_draft'),
+        title: m.title,
+        contents: m.contents,
+      }));
+
+    const dedupedMods = deduplicateModulesContents(rawMods, d.name, warnings);
+    const contentCount = dedupedMods.reduce(
+      (acc, m) => acc + m.contents.length,
+      0,
+    );
+
+    if (contentCount === 0) {
+      errors.push(
+        `A disciplina "${d.name}" não possui tópicos válidos. Adicione pelo menos um tópico com "- Nome do tópico".`,
+      );
+      return;
+    }
+
+    const levels = groupModulesIntoLevels(dedupedMods);
+    const visuals = inferDisciplineVisuals(d.name, idx);
+    const difficulty: Difficulty = contentCount >= 12 ? 'hard' : 'medium';
+    const weight: 1 | 2 | 3 | 4 | 5 =
+      d.category.toLowerCase().includes('espec') ? 4 : 3;
+
+    disciplines.push({
+      id: uid('disc_draft'),
+      name: d.name,
+      description: `Trilha gerada a partir do edital (${d.category}) com ${contentCount} tópico${contentCount === 1 ? '' : 's'}.`,
+      category: d.category,
+      theme: visuals.theme,
+      icon: visuals.icon,
+      weight,
+      difficulty,
+      selected: true,
+      levels,
+    });
+  });
+
+  if (errors.length === 0 && disciplines.length === 0) {
+    errors.push(
+      'Nenhuma disciplina com tópicos foi encontrada. Use "# Disciplina", "## Módulo" (opcional) e "- Tópico".',
+    );
+  }
+
+  const totalContents = disciplines.reduce(
+    (acc, d) =>
+      acc +
+      d.levels.reduce(
+        (lAcc, l) => lAcc + l.modules.reduce((mAcc, m) => mAcc + m.contents.length, 0),
+        0,
+      ),
+    0,
+  );
+
+  return {
+    disciplines,
+    errors,
+    warnings,
+    totalContents,
+    usedStandardFormat: true,
+  };
+}
+
 /**
  * Analisa o texto bruto de um edital colado pelo usuário e o transforma
  * em rascunhos estruturados de Disciplinas -> Níveis -> Módulos -> Conteúdos.
  */
 export function parseEditalText(
   rawText: string,
-  options?: { defaultDisciplineName?: string },
+  options?: { defaultDisciplineName?: string; requireDisciplineHeader?: boolean },
 ): ParsedEditalResult {
+  const errors: string[] = [];
   const warnings: string[] = [];
-  const trimmed = rawText.trim();
+  const trimmed = rawText.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   if (!trimmed) {
     return {
       disciplines: [],
-      warnings: ['Cole o conteúdo do edital para iniciar a análise.'],
+      errors: ['Cole o conteúdo do edital para iniciar a análise.'],
+      warnings: [],
       totalContents: 0,
+      usedStandardFormat: false,
     };
+  }
+
+  if (trimmed.length < 5 || !/[A-Za-zÀ-ÿ]{2,}/.test(trimmed)) {
+    return {
+      disciplines: [],
+      errors: [
+        'O texto informado não parece ser um edital válido. Informe disciplinas e tópicos legíveis.',
+      ],
+      warnings: [],
+      totalContents: 0,
+      usedStandardFormat: false,
+    };
+  }
+
+  // Se o texto usa marcação explícita do formato padrão (# Disciplina / ## Módulo),
+  // usa o parser determinístico para garantir 100% de precisão na hierarquia.
+  if (/^\s*#{1,3}\s*/m.test(trimmed)) {
+    return parseStandardizedEdital(trimmed, options);
   }
 
   const lines = preprocessLines(trimmed);
@@ -612,31 +888,58 @@ export function parseEditalText(
 
   // Caso nenhuma seção com linhas tenha sido formada
   if (sections.length === 0) {
-    warnings.push(
-      'Não foi possível identificar tópicos estruturados. Tente colar a lista de conteúdos do edital.',
+    errors.push(
+      'Não foi possível identificar tópicos estruturados. Use o formato padrão ("# Disciplina", "## Módulo", "- Tópico") ou cole a lista numerada do edital.',
     );
-    return { disciplines: [], warnings, totalContents: 0 };
+    return {
+      disciplines: [],
+      errors,
+      warnings,
+      totalContents: 0,
+      usedStandardFormat: false,
+    };
   }
 
-  if (
+  const usedFallbackName =
     sections.length === 1 &&
-    sections[0].name === (options?.defaultDisciplineName?.trim() || 'Disciplina do Edital')
-  ) {
-    warnings.push(
-      'Nenhum cabeçalho de disciplina foi detectado automaticamente; os tópicos foram agrupados em uma única trilha (você pode renomeá-la abaixo).',
-    );
+    sections[0].name ===
+      (options?.defaultDisciplineName?.trim() || 'Disciplina do Edital');
+
+  if (usedFallbackName) {
+    if (options?.requireDisciplineHeader && !options?.defaultDisciplineName?.trim()) {
+      errors.push(
+        'Nenhuma disciplina foi identificada no texto. Adicione "# Nome da Disciplina" no início ou preencha o campo "Nome padrão da disciplina".',
+      );
+    } else {
+      warnings.push(
+        'Nenhum cabeçalho de disciplina foi detectado automaticamente; os tópicos foram agrupados em uma única trilha (você pode renomeá-la abaixo).',
+      );
+    }
   }
 
   const disciplines: ParsedDisciplineDraft[] = [];
 
   sections.forEach((sec, idx) => {
     const items = extractItemsFromBlock(sec.lines);
-    const levels = organizeItemsIntoLevels(items);
+    const rawLevels = organizeItemsIntoLevels(items);
+    const levels = rawLevels
+      .map((lvl) => ({
+        ...lvl,
+        modules: deduplicateModulesContents(lvl.modules, sec.name, warnings),
+      }))
+      .filter((lvl) => lvl.modules.length > 0);
     const contentCount = levels.reduce(
       (acc, lvl) => acc + lvl.modules.reduce((mAcc, m) => mAcc + m.contents.length, 0),
       0,
     );
     if (contentCount === 0) return;
+
+    const allContents = levels.flatMap((l) => l.modules.flatMap((m) => m.contents));
+    if (allContents.length <= 2 && allContents.some((c) => c.description.length > 380)) {
+      errors.push(
+        `Em "${sec.name}", o texto está em um bloco contínuo muito longo sem separação de tópicos. Quebre em linhas com "- " ou clique em "Padronizar texto".`,
+      );
+    }
 
     const visuals = inferDisciplineVisuals(sec.name, idx);
     const difficulty: Difficulty = contentCount >= 12 ? 'hard' : 'medium';
@@ -657,6 +960,12 @@ export function parseEditalText(
     });
   });
 
+  if (errors.length === 0 && disciplines.length === 0) {
+    errors.push(
+      'Não foi possível extrair tópicos válidos. Formate usando "# Disciplina", "## Módulo" e "- Tópico".',
+    );
+  }
+
   const totalContents = disciplines.reduce(
     (acc, d) =>
       acc +
@@ -667,7 +976,52 @@ export function parseEditalText(
     0,
   );
 
-  return { disciplines, warnings, totalContents };
+  return {
+    disciplines,
+    errors,
+    warnings,
+    totalContents,
+    usedStandardFormat: false,
+  };
+}
+
+/**
+ * Converte um texto de edital (bruto ou parcialmente estruturado) para o
+ * formato padronizado `# Disciplina` / `## Módulo` / `- Tópico`.
+ */
+export function formatEditalToStandard(
+  rawText: string,
+  options?: { defaultDisciplineName?: string },
+): { text: string; result: ParsedEditalResult } {
+  const result = parseEditalText(rawText, {
+    defaultDisciplineName: options?.defaultDisciplineName,
+    requireDisciplineHeader: false,
+  });
+  if (result.disciplines.length === 0) {
+    return { text: rawText, result };
+  }
+
+  const lines: string[] = [];
+  result.disciplines.forEach((disc, dIdx) => {
+    if (dIdx > 0) lines.push('');
+    lines.push(`# ${disc.name}`);
+    disc.levels.forEach((lvl) => {
+      lvl.modules.forEach((mod) => {
+        lines.push(`## ${mod.title}`);
+        mod.contents.forEach((cnt) => {
+          const fullText =
+            cnt.description && cnt.description !== cnt.title
+              ? cnt.title.endsWith('…')
+                ? cnt.description
+                : `${cnt.title}: ${cnt.description}`
+              : cnt.title;
+          lines.push(`- ${fullText}`);
+        });
+      });
+    });
+  });
+
+  return { text: lines.join('\n'), result };
 }
 
 /**

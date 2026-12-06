@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Calendar,
   CheckCircle2,
   Circle,
   Clock,
@@ -23,6 +24,7 @@ import {
   detectStudyContext,
   findLastAccessedContent,
 } from '../../domain/stats';
+import { daysUntilIsoDate, formatIsoDateBR } from '../../domain/text';
 import { AnalogClock } from '../components/AnalogClock';
 import { CardInspectorModal } from '../components/cards/CardInspectorModal';
 import { TradingCard3D } from '../components/cards/TradingCard3D';
@@ -47,19 +49,34 @@ export const DashboardView: React.FC = () => {
 
   const [inspectCardIndex, setInspectCardIndex] = useState<number | null>(null);
 
-  const global = calculateGlobalMetrics(disciplines, sessions, errors);
-  const streak = currentStreakDays(sessions);
-  const studyContext = detectStudyContext(disciplines, cycleState);
+  const global = useMemo(
+    () => calculateGlobalMetrics(disciplines, sessions, errors),
+    [disciplines, sessions, errors],
+  );
+  const streak = useMemo(() => currentStreakDays(sessions), [sessions]);
+  const studyContext = useMemo(
+    () => detectStudyContext(disciplines, cycleState),
+    [disciplines, cycleState],
+  );
   const nextBlock = cycleState.plan?.blocks[cycleState.position] ?? null;
-  const lastAccessed = findLastAccessedContent(disciplines);
-  const nextContent = findNextDiscovery(activeDiscipline);
+  const lastAccessed = useMemo(
+    () => findLastAccessedContent(disciplines),
+    [disciplines],
+  );
+  const nextContent = useMemo(
+    () => findNextDiscovery(activeDiscipline),
+    [activeDiscipline],
+  );
   const featuredTrailItem = lastAccessed
     ? { discipline: lastAccessed.discipline, content: lastAccessed.content, isLastAccessed: true }
     : activeDiscipline && nextContent
       ? { discipline: activeDiscipline, content: nextContent, isLastAccessed: false }
       : null;
 
-  const reviewSuggestions = getReviewSuggestions(disciplines, errors);
+  const reviewSuggestions = useMemo(
+    () => getReviewSuggestions(disciplines, errors),
+    [disciplines, errors],
+  );
   const suggestedContentIds = new Set(reviewSuggestions.map((s) => s.content.id));
   const extraHighErrors = errors.filter(
     (e) => e.priority === 'alta' && !suggestedContentIds.has(e.contentId),
@@ -69,6 +86,13 @@ export const DashboardView: React.FC = () => {
   const hour = new Date().getHours();
   const greeting =
     hour < 12 ? 'Bom dia' : hour < 18 ? 'Boa tarde' : 'Boa noite';
+  const daysToExam = activeExam?.targetDate
+    ? daysUntilIsoDate(activeExam.targetDate)
+    : null;
+  const remainingContentsCount = Math.max(
+    0,
+    global.totalContents - global.completedCount,
+  );
 
   // Passos dinâmicos do Roteiro de descoberta
   const hasStartedAnyContent = disciplines.some((d) =>
@@ -200,7 +224,26 @@ export const DashboardView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3 pt-1">
-          <div className="hidden sm:flex items-center gap-2">
+          <div className="hidden sm:flex items-center gap-2 flex-wrap justify-end">
+            {daysToExam !== null && activeExam?.targetDate && (
+              <div
+                title={`Prova prevista para ${formatIsoDateBR(activeExam.targetDate)}${
+                  remainingContentsCount > 0
+                    ? ` · ${remainingContentsCount} tópicos restantes`
+                    : ''
+                }`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#EFF6FF]/95 border border-[#BFDBFE] text-[11.5px] text-[#1D4ED8] shadow-[0_1px_4px_rgba(37,99,235,0.05)]"
+              >
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                <span className="font-semibold tabular-nums">
+                  {daysToExam > 0
+                    ? `Prova em ${daysToExam} ${daysToExam === 1 ? 'dia' : 'dias'}`
+                    : daysToExam === 0
+                      ? 'Prova hoje!'
+                      : `Prova há ${Math.abs(daysToExam)}d`}
+                </span>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab('stats')}
@@ -409,7 +452,10 @@ export const DashboardView: React.FC = () => {
                   Sessão em andamento · {activeSession.disciplineName}
                 </p>
                 <p className="text-[14px] font-semibold text-[#111827] truncate">
-                  {activeSession.contentTitle ?? 'Bloco de estudo ativo'}
+                  {activeSession.contentTitle ??
+                    (activeSession.origin === 'livre'
+                      ? 'Estudo livre da disciplina'
+                      : 'Bloco de estudo ativo')}
                 </p>
               </>
             ) : studyContext.mode === 'cycle_only' && nextBlock ? (

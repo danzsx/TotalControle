@@ -1,4 +1,5 @@
 import { BIBLICAL_CARDS, BIBLICAL_THEME } from './themes/biblical';
+import { CHESS_CARDS, CHESS_THEME } from './themes/chess';
 import type {
   AchievementContext,
   AchievementEvaluation,
@@ -13,9 +14,9 @@ import type {
  * Para adicionar um novo tema no futuro, crie um módulo em `./themes/<tema>.ts`
  * e adicione sua definição e lista de cartas abaixo.
  */
-export const CARD_THEMES: CardThemeDefinition[] = [BIBLICAL_THEME];
+export const CARD_THEMES: CardThemeDefinition[] = [BIBLICAL_THEME, CHESS_THEME];
 
-export const ALL_CARDS: CollectibleCard[] = [...BIBLICAL_CARDS];
+export const ALL_CARDS: CollectibleCard[] = [...BIBLICAL_CARDS, ...CHESS_CARDS];
 
 export function getCardTheme(themeId: CardThemeId): CardThemeDefinition | undefined {
   return CARD_THEMES.find((t) => t.id === themeId);

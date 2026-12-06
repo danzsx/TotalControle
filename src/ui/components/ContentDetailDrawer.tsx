@@ -1,17 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  CalendarClock,
+  Check,
   CheckCircle2,
   Clock,
+  Pencil,
   Play,
+  Plus,
   RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
 import { useApp, useSessionTimer } from '../../application/AppContext';
 import { formatMinutes } from '../../domain/explain';
-import { calculateContentMetrics } from '../../domain/mastery';
-import { formatDateTimeBR, uid } from '../../domain/text';
+import { calculateContentMetrics, computeNextReviewIso } from '../../domain/mastery';
+import { formatDateTimeBR, formatIsoDateBR, uid } from '../../domain/text';
 import type { ContentNode, ContentStatus, Discipline } from '../../domain/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DimensionMeters } from './DimensionMeters';
@@ -52,6 +56,11 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
   const elapsedSessionMs = useSessionTimer();
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(content.title);
+  const [descDraft, setDescDraft] = useState(content.description);
+  const [editalRefDraft, setEditalRefDraft] = useState(content.editalRef ?? '');
+  const [newCheckLabel, setNewCheckLabel] = useState('');
   const [notesDraft, setNotesDraft] = useState(content.notes);
   const [difficultiesDraft, setDifficultiesDraft] = useState(content.difficulties);
   const [doneDraft, setDoneDraft] = useState(String(content.exercisesDone));
@@ -59,15 +68,27 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
 
   const contentRef = useRef(content);
   contentRef.current = content;
+  const notesDraftRef = useRef(notesDraft);
+  notesDraftRef.current = notesDraft;
+  const difficultiesDraftRef = useRef(difficultiesDraft);
+  difficultiesDraftRef.current = difficultiesDraft;
+  const doneDraftRef = useRef(doneDraft);
+  doneDraftRef.current = doneDraft;
+  const correctDraftRef = useRef(correctDraft);
+  correctDraftRef.current = correctDraft;
   const textTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    setEditingMeta(false);
+    setTitleDraft(content.title);
+    setDescDraft(content.description);
+    setEditalRefDraft(content.editalRef ?? '');
     setNotesDraft(content.notes);
     setDifficultiesDraft(content.difficulties);
     setDoneDraft(String(content.exercisesDone));
     setCorrectDraft(String(content.exercisesCorrect));
-  }, [content.id, content.notes, content.difficulties, content.exercisesDone, content.exercisesCorrect]);
+  }, [content.id, content.title, content.description, content.editalRef, content.notes, content.difficulties, content.exercisesDone, content.exercisesCorrect]);
 
   const flushTextChanges = useCallback(
     (nextNotes: string, nextDiff: string) => {
@@ -93,10 +114,55 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
     }, 500);
   };
 
+  const commitExercises = useCallback(
+    (rawDone: string, rawCorrect: string) => {
+      if (exTimerRef.current) {
+        clearTimeout(exTimerRef.current);
+        exTimerRef.current = null;
+      }
+      const latest = contentRef.current;
+      const parsedDone = rawDone.trim() === '' ? 0 : Math.max(0, Math.round(Number(rawDone) || 0));
+      const parsedCorrect =
+        rawCorrect.trim() === '' ? 0 : Math.max(0, Math.round(Number(rawCorrect) || 0));
+      const nextDone = Math.max(parsedDone, parsedCorrect);
+      const nextCorrect = Math.min(parsedCorrect, nextDone);
+
+      setDoneDraft(String(nextDone));
+      setCorrectDraft(String(nextCorrect));
+
+      if (nextDone === latest.exercisesDone && nextCorrect === latest.exercisesCorrect) {
+        return;
+      }
+
+      const now = new Date().toISOString();
+      void updateContentNode(
+        discipline.id,
+        {
+          ...latest,
+          status:
+            latest.status === 'nao_iniciado' && nextDone > 0
+              ? 'em_andamento'
+              : latest.status,
+          exercisesDone: nextDone,
+          exercisesCorrect: nextCorrect,
+          lastStudiedAt: now,
+        },
+        `Questões atualizadas em "${latest.title}" (${nextCorrect}/${nextDone}).`,
+      );
+    },
+    [discipline.id, updateContentNode],
+  );
+
+  const handleSafeClose = useCallback(() => {
+    flushTextChanges(notesDraftRef.current, difficultiesDraftRef.current);
+    commitExercises(doneDraftRef.current, correctDraftRef.current);
+    onClose();
+  }, [commitExercises, flushTextChanges, onClose]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !confirmDeleteOpen) {
-        onClose();
+        handleSafeClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -105,7 +171,7 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
       if (textTimerRef.current) clearTimeout(textTimerRef.current);
       if (exTimerRef.current) clearTimeout(exTimerRef.current);
     };
-  }, [confirmDeleteOpen, onClose]);
+  }, [confirmDeleteOpen, handleSafeClose]);
 
   const isStudyingThisContent = activeSession?.contentId === content.id;
   const nextCycleBlock = cycleState.plan?.blocks[cycleState.position] ?? null;
@@ -166,45 +232,6 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
     });
   };
 
-  const commitExercises = useCallback(
-    (rawDone: string, rawCorrect: string) => {
-      if (exTimerRef.current) {
-        clearTimeout(exTimerRef.current);
-        exTimerRef.current = null;
-      }
-      const latest = contentRef.current;
-      const parsedDone = rawDone.trim() === '' ? 0 : Math.max(0, Math.round(Number(rawDone) || 0));
-      const parsedCorrect =
-        rawCorrect.trim() === '' ? 0 : Math.max(0, Math.round(Number(rawCorrect) || 0));
-      const nextDone = Math.max(parsedDone, parsedCorrect);
-      const nextCorrect = Math.min(parsedCorrect, nextDone);
-
-      setDoneDraft(String(nextDone));
-      setCorrectDraft(String(nextCorrect));
-
-      if (nextDone === latest.exercisesDone && nextCorrect === latest.exercisesCorrect) {
-        return;
-      }
-
-      const now = new Date().toISOString();
-      void updateContentNode(
-        discipline.id,
-        {
-          ...latest,
-          status:
-            latest.status === 'nao_iniciado' && nextDone > 0
-              ? 'em_andamento'
-              : latest.status,
-          exercisesDone: nextDone,
-          exercisesCorrect: nextCorrect,
-          lastStudiedAt: now,
-        },
-        `Questões atualizadas em "${latest.title}" (${nextCorrect}/${nextDone}).`,
-      );
-    },
-    [discipline.id, updateContentNode],
-  );
-
   const scheduleExerciseCommit = (nextDoneStr: string, nextCorrectStr: string) => {
     if (exTimerRef.current) clearTimeout(exTimerRef.current);
     exTimerRef.current = setTimeout(() => {
@@ -214,26 +241,64 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
 
   const handleCompleteReview = async () => {
     const now = new Date().toISOString();
+    const nextCount = content.reviewCount + 1;
+    const nextReviewAt = computeNextReviewIso(nextCount);
     await updateContentNode(
       discipline.id,
       {
         ...content,
         status: 'concluido',
         markedForReview: false,
-        reviewCount: content.reviewCount + 1,
+        reviewCount: nextCount,
         lastStudiedAt: now,
+        nextReviewAt,
         completedAt: content.completedAt ?? now,
         history: [
           {
             id: uid('hist'),
             date: now,
-            action: `Revisão #${content.reviewCount + 1} concluída`,
+            action: `Revisão #${nextCount} concluída (próxima em ${formatIsoDateBR(nextReviewAt.slice(0, 10))})`,
           },
           ...content.history,
         ],
       },
       `Revisão concluída em "${content.title}".`,
     );
+  };
+
+  const handleSaveMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = titleDraft.trim();
+    if (!trimmed) return;
+    await updateContentNode(
+      discipline.id,
+      {
+        ...content,
+        title: trimmed,
+        description: descDraft.trim(),
+        editalRef: editalRefDraft.trim() || undefined,
+      },
+      `Detalhes de "${trimmed}" atualizados.`,
+    );
+    setEditingMeta(false);
+  };
+
+  const handleAddChecklistItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const label = newCheckLabel.trim();
+    if (!label) return;
+    await updateContentNode(discipline.id, {
+      ...content,
+      checklist: [...content.checklist, { id: uid('chk'), label, done: false }],
+    });
+    setNewCheckLabel('');
+  };
+
+  const handleRemoveChecklistItem = async (itemId: string) => {
+    await updateContentNode(discipline.id, {
+      ...content,
+      checklist: content.checklist.filter((item) => item.id !== itemId),
+    });
   };
 
   return (
@@ -244,38 +309,106 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
       aria-label={`Detalhes de ${content.title}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) {
-          flushTextChanges(notesDraft, difficultiesDraft);
-          onClose();
+          handleSafeClose();
         }
       }}
     >
       <div className="w-full max-w-xl h-full bg-white border-l border-[#EAE9E4] shadow-[0_20px_60px_rgba(17,24,39,0.12)] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-6 py-5 border-b border-[#F3F4F6] flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs text-[#6B7280] mb-1">
-              <span className="font-semibold text-[#111827]">{discipline.name}</span>
-              {content.editalRef && (
-                <span className="font-mono px-2 py-0.5 rounded-md bg-[#F3F4F6] text-[11px] text-[#4B5563]">
-                  {content.editalRef}
-                </span>
+          {editingMeta ? (
+            <form onSubmit={handleSaveMeta} className="flex-1 space-y-2">
+              <input
+                type="text"
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                placeholder="Título do conteúdo"
+                className="w-full px-3 py-1.5 rounded-xl text-sm font-semibold input-ambient"
+                autoFocus
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={descDraft}
+                  onChange={(e) => setDescDraft(e.target.value)}
+                  placeholder="Descrição (opcional)"
+                  className="sm:col-span-2 px-3 py-1.5 rounded-xl text-xs input-ambient"
+                />
+                <input
+                  type="text"
+                  value={editalRefDraft}
+                  onChange={(e) => setEditalRefDraft(e.target.value)}
+                  placeholder="Ref. edital (ex.: Item 2.1)"
+                  className="px-3 py-1.5 rounded-xl text-xs input-ambient"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#111827] text-white text-xs font-medium cursor-pointer"
+                >
+                  <Check className="w-3 h-3" />
+                  Salvar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMeta(false);
+                    setTitleDraft(content.title);
+                    setDescDraft(content.description);
+                    setEditalRefDraft(content.editalRef ?? '');
+                  }}
+                  className="px-3 py-1 rounded-lg text-xs text-[#6B7280] hover:bg-[#F3F4F6] cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7280] mb-1">
+                <span className="font-semibold text-[#111827]">{discipline.name}</span>
+                {content.editalRef && (
+                  <span className="font-mono px-2 py-0.5 rounded-md bg-[#F3F4F6] text-[11px] text-[#4B5563]">
+                    {content.editalRef}
+                  </span>
+                )}
+                {content.nextReviewAt && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EFF6FF] text-[11px] font-medium text-[#1D4ED8] tabular-nums">
+                    <CalendarClock className="w-3 h-3" />
+                    Próx. revisão: {formatIsoDateBR(content.nextReviewAt.slice(0, 10))}
+                  </span>
+                )}
+              </div>
+              <h2 className="font-display text-xl font-bold text-[#111827]">
+                {content.title}
+              </h2>
+              {content.description && (
+                <p className="mt-1 text-sm text-[#6B7280]">{content.description}</p>
               )}
             </div>
-            <h2 className="font-display text-xl font-bold text-[#111827]">
-              {content.title}
-            </h2>
-            {content.description && (
-              <p className="mt-1 text-sm text-[#6B7280]">{content.description}</p>
+          )}
+          <div className="flex items-center gap-1 shrink-0">
+            {!editingMeta && (
+              <button
+                type="button"
+                onClick={() => setEditingMeta(true)}
+                className="p-2 rounded-xl text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] transition cursor-pointer"
+                aria-label="Editar título e descrição"
+                title="Editar título e descrição"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
             )}
+            <button
+              type="button"
+              onClick={handleSafeClose}
+              className="p-2 rounded-xl text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] transition cursor-pointer"
+              aria-label="Fechar detalhes"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] transition cursor-pointer"
-            aria-label="Fechar detalhes"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
         {/* Corpo rolável */}
@@ -448,27 +581,54 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
             </h3>
             <div className="space-y-2">
               {content.checklist.map((item) => (
-                <label
+                <div
                   key={item.id}
-                  className="flex items-center gap-3 p-3 rounded-2xl bg-[#FAFAF9] border border-[#EAE9E4] cursor-pointer hover:bg-white transition"
+                  className="group flex items-center justify-between gap-2 p-3 rounded-2xl bg-[#FAFAF9] border border-[#EAE9E4] hover:bg-white transition"
                 >
-                  <input
-                    type="checkbox"
-                    checked={item.done}
-                    onChange={() => handleToggleChecklist(item.id)}
-                    className="w-4 h-4 accent-[#111827] rounded"
-                  />
-                  <span
-                    className={`text-sm ${
-                      item.done
-                        ? 'line-through text-[#9CA3AF]'
-                        : 'text-[#111827]'
-                    }`}
+                  <label className="flex items-center gap-3 flex-1 min-w-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={item.done}
+                      onChange={() => handleToggleChecklist(item.id)}
+                      className="w-4 h-4 accent-[#111827] rounded shrink-0"
+                    />
+                    <span
+                      className={`text-sm ${
+                        item.done
+                          ? 'line-through text-[#9CA3AF]'
+                          : 'text-[#111827]'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveChecklistItem(item.id)}
+                    aria-label={`Remover etapa ${item.label}`}
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-lg text-[#9CA3AF] hover:text-[#DC2626] transition cursor-pointer"
                   >
-                    {item.label}
-                  </span>
-                </label>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               ))}
+              <form onSubmit={handleAddChecklistItem} className="flex items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={newCheckLabel}
+                  onChange={(e) => setNewCheckLabel(e.target.value)}
+                  placeholder="Adicionar etapa personalizada..."
+                  className="flex-1 px-3 py-1.5 rounded-xl text-xs input-ambient"
+                />
+                <button
+                  type="submit"
+                  disabled={!newCheckLabel.trim()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] disabled:opacity-45 text-xs font-medium text-[#111827] transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Incluir
+                </button>
+              </form>
             </div>
           </div>
 
@@ -513,6 +673,11 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
                 />
               </div>
             </div>
+            {Number(correctDraft) > Number(doneDraft) && (
+              <p className="mt-1.5 text-[11px] text-[#B45309]">
+                Acertos acima do total resolvido — ao salvar, o total resolvido será ajustado automaticamente.
+              </p>
+            )}
           </div>
 
           {/* Anotações e pontos de atenção */}
@@ -593,10 +758,7 @@ export const ContentDetailDrawer: React.FC<ContentDetailDrawerProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              flushTextChanges(notesDraft, difficultiesDraft);
-              onClose();
-            }}
+            onClick={handleSafeClose}
             className="px-4 py-2 rounded-xl bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] transition cursor-pointer"
           >
             Concluir edição

@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -18,6 +19,7 @@ import {
   PRIORITIES,
   PRIORITY_LIST,
 } from '../../../domain/constants';
+import { isSafeHttpUrl } from '../../../domain/text';
 import type {
   DisciplineTheme,
   ErrorRecord,
@@ -118,6 +120,18 @@ export const ErrorCard: React.FC<ErrorCardProps> = ({
                 <Clock className="w-3 h-3 text-[#6B7280]" />
                 {parsed.timeTag}
               </span>
+            )}
+            {error.referenceQuestion?.link && isSafeHttpUrl(error.referenceQuestion.link) && (
+              <a
+                href={error.referenceQuestion.link}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE] transition"
+                title="Abrir questão original no navegador"
+              >
+                <ExternalLink className="w-3 h-3" />
+                Abrir questão
+              </a>
             )}
           </div>
         </div>

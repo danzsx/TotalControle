@@ -71,6 +71,7 @@ export function findLastAccessedContent(
 
 export function localDateKey(isoOrDate: string | Date): string {
   const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
+  if (Number.isNaN(d.getTime())) return '';
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -339,7 +340,9 @@ export function timeOfDayDistribution(sessions: SessionRecord[]): {
   let totalMinutes = 0;
   for (const s of sessions) {
     if (s.studiedMinutes <= 0) continue;
-    const hour = new Date(s.startedAt).getHours();
+    const dt = new Date(s.startedAt);
+    if (Number.isNaN(dt.getTime())) continue;
+    const hour = dt.getHours();
     let id: TimeOfDayBucketId = 'night';
     if (hour >= 5 && hour < 12) id = 'morning';
     else if (hour >= 12 && hour < 18) id = 'afternoon';
@@ -367,35 +370,46 @@ export function timeOfDayDistribution(sessions: SessionRecord[]): {
 export function sessionOriginBreakdown(sessions: SessionRecord[]): {
   cycleMinutes: number;
   trailMinutes: number;
+  freeMinutes: number;
   cycleSessions: number;
   trailSessions: number;
+  freeSessions: number;
   cyclePercent: number;
   trailPercent: number;
+  freePercent: number;
 } {
   let cycleMinutes = 0;
   let trailMinutes = 0;
+  let freeMinutes = 0;
   let cycleSessions = 0;
   let trailSessions = 0;
+  let freeSessions = 0;
 
   for (const s of sessions) {
     if (s.status === 'skipped' && s.studiedMinutes === 0) continue;
     if (s.origin === 'trilha') {
       trailMinutes += s.studiedMinutes;
       trailSessions++;
+    } else if (s.origin === 'livre') {
+      freeMinutes += s.studiedMinutes;
+      freeSessions++;
     } else {
       cycleMinutes += s.studiedMinutes;
       cycleSessions++;
     }
   }
 
-  const total = cycleMinutes + trailMinutes;
+  const total = cycleMinutes + trailMinutes + freeMinutes;
   return {
     cycleMinutes,
     trailMinutes,
+    freeMinutes,
     cycleSessions,
     trailSessions,
+    freeSessions,
     cyclePercent: total > 0 ? Math.round((cycleMinutes / total) * 100) : 0,
     trailPercent: total > 0 ? Math.round((trailMinutes / total) * 100) : 0,
+    freePercent: total > 0 ? Math.round((freeMinutes / total) * 100) : 0,
   };
 }
 

@@ -4,8 +4,10 @@ import {
   Database,
   Download,
   FolderOpen,
+  Moon,
   RotateCcw,
   Sparkles,
+  Sun,
   Upload,
 } from 'lucide-react';
 import { useApp } from '../../application/AppContext';
@@ -27,10 +29,17 @@ export const SettingsView: React.FC = () => {
     resetAllData,
     cardsEnabled,
     setCardsEnabled,
+    themeMode,
+    setThemeMode,
+    weeklyGoalMinutes,
+    setWeeklyGoalMinutes,
     notify,
   } = useApp();
 
   const [nameInput, setNameInput] = useState(meta.userName);
+  const [weeklyGoalHoursInput, setWeeklyGoalHoursInput] = useState(
+    weeklyGoalMinutes > 0 ? String(Math.round((weeklyGoalMinutes / 60) * 10) / 10) : '',
+  );
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [confirmReset, setConfirmReset] = useState(false);
   const [pendingReplaceJson, setPendingReplaceJson] = useState<string | null>(null);
@@ -41,6 +50,12 @@ export const SettingsView: React.FC = () => {
   useEffect(() => {
     setNameInput(meta.userName);
   }, [meta.userName]);
+
+  useEffect(() => {
+    setWeeklyGoalHoursInput(
+      weeklyGoalMinutes > 0 ? String(Math.round((weeklyGoalMinutes / 60) * 10) / 10) : '',
+    );
+  }, [weeklyGoalMinutes]);
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -100,11 +115,95 @@ export const SettingsView: React.FC = () => {
             Salvar nome
           </button>
         </form>
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const raw = weeklyGoalHoursInput.trim();
+            if (!raw) {
+              await setWeeklyGoalMinutes(0);
+              return;
+            }
+            const hours = Number(raw.replace(',', '.'));
+            if (!Number.isFinite(hours) || hours < 0 || hours > 120) {
+              notify('Informe uma meta semanal entre 0 e 120 horas.', 'warning');
+              return;
+            }
+            await setWeeklyGoalMinutes(Math.round(hours * 60));
+          }}
+          className="pt-3 border-t border-[#F3F4F6] flex flex-wrap items-end gap-3"
+        >
+          <div className="flex-1 min-w-52">
+            <label className="block text-xs font-medium text-[#4B5563] mb-1">
+              Meta semanal de estudo (horas, opcional)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={120}
+              step={0.5}
+              value={weeklyGoalHoursInput}
+              onChange={(e) => setWeeklyGoalHoursInput(e.target.value)}
+              placeholder="Ex.: 15 (deixe vazio para desativar)"
+              className="w-full px-3.5 py-2 rounded-xl text-sm tabular-nums input-ambient"
+            />
+          </div>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-[#111827] text-sm font-medium transition cursor-pointer"
+          >
+            Salvar meta
+          </button>
+        </form>
       </section>
 
       {/* Preferências de Interface */}
-      <section className="rounded-[26px] surface-card p-6 space-y-4">
+      <section className="rounded-[26px] surface-card p-6 space-y-5">
         <div className="flex items-center justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            {themeMode === 'dark' ? (
+              <Moon className="w-5 h-5 text-[#94A3B8] mt-0.5 shrink-0" />
+            ) : (
+              <Sun className="w-5 h-5 text-[#D97706] mt-0.5 shrink-0" />
+            )}
+            <div>
+              <h3 className="font-display text-base font-semibold text-[#111827]">
+                Aparência
+              </h3>
+              <p className="text-xs text-[#6B7280] mt-0.5">
+                Escolha entre o modo claro luminoso ou o modo escuro sóbrio para sessões longas.
+              </p>
+            </div>
+          </div>
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl surface-inset shrink-0">
+            <button
+              type="button"
+              onClick={() => setThemeMode('light')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                themeMode === 'light'
+                  ? 'bg-[#111827] text-white shadow-xs'
+                  : 'text-[#6B7280] hover:text-[#111827]'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5" />
+              Claro
+            </button>
+            <button
+              type="button"
+              onClick={() => setThemeMode('dark')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                themeMode === 'dark'
+                  ? 'bg-[#111827] text-white shadow-xs'
+                  : 'text-[#6B7280] hover:text-[#111827]'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5" />
+              Escuro
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-[#F3F4F6] flex items-center justify-between gap-4">
           <div className="flex items-start gap-2.5">
             <Sparkles className="w-5 h-5 text-[#7C3AED] mt-0.5 shrink-0" />
             <div>
@@ -122,7 +221,7 @@ export const SettingsView: React.FC = () => {
             aria-checked={cardsEnabled}
             aria-label="Ativar ou desativar cartas colecionáveis"
             onClick={() => setCardsEnabled(!cardsEnabled)}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#111827]/35 focus-visible:ring-offset-2 ${
               cardsEnabled ? 'bg-[#111827]' : 'bg-[#D1D5DB]'
             }`}
           >

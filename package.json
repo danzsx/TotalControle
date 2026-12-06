@@ -49,6 +49,7 @@
     },
     "files": [
       "dist/**/*",
+      "!dist/cards/**/*",
       "electron/**/*"
     ],
     "extraResources": [

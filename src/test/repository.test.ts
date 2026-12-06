@@ -6,6 +6,7 @@ import {
 } from '../domain/mastery';
 import { createCustomDiscipline, createDefaultExam } from '../domain/prebuiltTrails';
 import { MemoryStorageBackend } from '../infra/desktop/bridge';
+import { SqliteDatabase } from '../infra/sqlite/database';
 import { UnifiedRepository } from '../infra/sqlite/repository';
 
 describe('UnifiedRepository (SQLite Compartilhado)', () => {
@@ -168,6 +169,40 @@ describe('UnifiedRepository (SQLite Compartilhado)', () => {
     )!;
     expect(preservedContent.status).toBe('em_andamento');
     expect(afterLeaveCycle.sessions.length).toBe(2);
+
+    // 4. Sessão em modo livre sem tópico: persiste com origin 'livre' e não avança o ciclo
+    const posBeforeFree = afterLeaveCycle.cycleState.position;
+    await repo.finishStudySession({
+      record: {
+        id: 'sess_livre_1',
+        origin: 'livre',
+        disciplineId: disc.id,
+        disciplineName: disc.name,
+        disciplineTheme: disc.theme,
+        contentId: null,
+        contentTitle: null,
+        cycleNumber: 0,
+        blockIndex: -1,
+        startedAt: nowIso,
+        endedAt: nowIso,
+        plannedMinutes: 40,
+        studiedMinutes: 40,
+        status: 'completed',
+        notes: 'Revisão livre da disciplina',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        syncStatus: 'pending',
+      },
+      nextCycleState: null,
+      linkedContent: null,
+    });
+
+    const afterFree = repo.loadAll();
+    expect(afterFree.cycleState.position).toBe(posBeforeFree);
+    const savedFree = afterFree.sessions.find((s) => s.id === 'sess_livre_1');
+    expect(savedFree?.origin).toBe('livre');
+    expect(savedFree?.contentId).toBeNull();
+    expect(savedFree?.studiedMinutes).toBe(40);
   });
 
   it('restaura com sucesso backup legado do Ciclo de Estudos preservando 4 matérias, 26 sessões, 18h e ciclo', async () => {
@@ -645,5 +680,335 @@ describe('UnifiedRepository (SQLite Compartilhado)', () => {
     expect(restored.exams.length).toBe(2);
     expect(restored.examCycles[exam1.id].cycleSettings.cycleMinutes).toBe(480);
     expect(restored.examCycles[exam2.id].cycleSettings.cycleMinutes).toBe(300);
+  });
+
+  it('rejeita arquivo SQLite estrangeiro ou vazio em restoreFromSqliteBytes sem sobrescrever o banco atual e cria snapshot em restore válido', async () => {
+    const backend = new MemoryStorageBackend();
+    const repo = await UnifiedRepository.open(backend);
+    await repo.updateUserName('Usuário Original');
+
+    // Cria um banco SQLite válido mas sem as tabelas do TotalControle
+    const foreignDb = await SqliteDatabase.openRaw(null);
+    foreignDb.exec('CREATE TABLE random_table (id INTEGER PRIMARY KEY, label TEXT);');
+    const foreignBytes = foreignDb.exportBytes();
+    foreignDb.close();
+
+    const rejectRes = await repo.restoreFromSqliteBytes(foreignBytes);
+    expect(rejectRes.ok).toBe(false);
+    expect(repo.loadAll().meta.userName).toBe('Usuário Original');
+    expect(backend.snapshots.length).toBe(0);
+
+    // Agora restaura um banco válido do TotalControle e confirma criação de snapshot pré-restauração
+    const validBackend = new MemoryStorageBackend();
+    const otherRepo = await UnifiedRepository.open(validBackend);
+    await otherRepo.updateUserName('Usuário Backup');
+    const validBytes = otherRepo.exportSqliteBytes();
+
+    const okRes = await repo.restoreFromSqliteBytes(validBytes);
+    expect(okRes.ok).toBe(true);
+    expect(repo.loadAll().meta.userName).toBe('Usuário Backup');
+    expect(backend.snapshots.length).toBe(1);
+    expect(backend.snapshots[0].label).toBe('pre-restore-sqlite');
+  });
+
+  it('resiste a JSON malformado em loadAll() sem travar a inicialização', async () => {
+    const backend = new MemoryStorageBackend();
+    const repo = await UnifiedRepository.open(backend);
+    const initial = repo.loadAll();
+    const disc = initial.disciplines[0];
+    const content = flattenContents(disc)[0];
+
+    // Corrompe propositalmente colunas JSON diretamente nos bytes persistidos
+    const rawBytes = repo.exportSqliteBytes();
+    const rawDb = await SqliteDatabase.openRaw(rawBytes);
+    rawDb.run(
+      'UPDATE contents SET checklist_json = ?, history_json = ? WHERE id = ?',
+      ['{json-invalido', '<<<quebrado', content.id],
+    );
+    rawDb.run(
+      'UPDATE active_session SET session_json = ? WHERE id = 1',
+      ['{sessao-corrompida'],
+    );
+    rawDb.run(
+      'UPDATE exam_cycle_state SET plan_json = ?',
+      ['{plano-corrompido'],
+    );
+    const tamperedBytes = rawDb.exportBytes();
+    rawDb.close();
+
+    const backend2 = new MemoryStorageBackend();
+    await backend2.saveBytes(tamperedBytes);
+    const repo2 = await UnifiedRepository.open(backend2);
+
+    const loaded = repo2.loadAll();
+    const loadedContent = flattenContents(loaded.disciplines[0]).find(
+      (c) => c.id === content.id,
+    );
+    expect(loadedContent).toBeDefined();
+    expect(loadedContent?.checklist).toEqual([]);
+    expect(loadedContent?.history).toEqual([]);
+    expect(loaded.activeSession).toBeNull();
+    expect(loaded.cycleState.plan?.blocks.length).toBeGreaterThan(0);
+    expect(loaded.needsPersist).toBe(true);
+  });
+
+  it('faz soft-delete em cascata dos error_records ao excluir um conteúdo', async () => {
+    const backend = new MemoryStorageBackend();
+    const repo = await UnifiedRepository.open(backend);
+    const disc = repo.loadAll().disciplines[0];
+    const content = flattenContents(disc)[0];
+
+    const errRes = await repo.addErrorRecord({
+      disciplineId: disc.id,
+      contentId: content.id,
+      description: 'Erro vinculado ao tópico',
+      correction: 'Fundamento correto',
+      prevention: '',
+      priority: 'alta',
+      origin: 'confusao',
+      registrationDate: '26/11/2026',
+    });
+    expect(errRes.ok).toBe(true);
+
+    await repo.deleteContentNode(content);
+
+    const rawDb = await SqliteDatabase.openRaw(repo.exportSqliteBytes());
+    const row = rawDb.get<{ deleted_at: string | null }>(
+      'SELECT deleted_at FROM error_records WHERE content_id = ?',
+      [content.id],
+    );
+    rawDb.close();
+    expect(row?.deleted_at).not.toBeNull();
+  });
+
+  it('persiste múltiplas disciplinas em lote com apenas 1 gravação em saveDisciplinesBatch', async () => {
+    const backend = new MemoryStorageBackend();
+    let saveCalls = 0;
+    const origSave = backend.saveBytes.bind(backend);
+    backend.saveBytes = async (bytes) => {
+      saveCalls++;
+      await origSave(bytes);
+    };
+
+    const repo = await UnifiedRepository.open(backend);
+    saveCalls = 0;
+
+    const batch = [
+      createCustomDiscipline({ name: 'Lote A', description: '', theme: 'sky' }),
+      createCustomDiscipline({ name: 'Lote B', description: '', theme: 'sage' }),
+      createCustomDiscipline({ name: 'Lote C', description: '', theme: 'rose' }),
+    ];
+
+    await repo.saveDisciplinesBatch(batch, { activeDisciplineId: batch[0].id });
+    expect(saveCalls).toBe(1);
+
+    const state = repo.loadAll();
+    expect(state.disciplines.some((d) => d.name === 'Lote A')).toBe(true);
+    expect(state.disciplines.some((d) => d.name === 'Lote C')).toBe(true);
+    expect(state.meta.activeDisciplineId).toBe(batch[0].id);
+  });
+
+  it('preserva preferência cardsEnabled no SQLite meta e no backup JSON', async () => {
+    const backend = new MemoryStorageBackend();
+    const repo = await UnifiedRepository.open(backend);
+    expect(repo.getCardsEnabled()).toBe(true);
+
+    await repo.setCardsEnabled(false);
+    expect(repo.getCardsEnabled()).toBe(false);
+
+    const payload = repo.createBackupPayload();
+    expect(payload.cardsEnabled).toBe(false);
+
+    const repo2 = await UnifiedRepository.open(new MemoryStorageBackend());
+    const restoreRes = await repo2.restoreFromBackup(JSON.stringify(payload), 'replace');
+    expect(restoreRes.ok).toBe(true);
+    expect(repo2.getCardsEnabled()).toBe(false);
+  });
+
+  it('remapeia IDs colidentes no merge de backup sem sobrescrever conteúdos existentes', async () => {
+    const backend = new MemoryStorageBackend();
+    const repo = await UnifiedRepository.open(backend);
+    const existingDisc = repo.loadAll().disciplines[0];
+    const existingContent = flattenContents(existingDisc)[0];
+
+    // Backup com outra disciplina contendo um conteúdo com o MESMO ID de existingContent
+    const incomingDisc = createCustomDiscipline({
+      name: 'Disciplina Externa',
+      description: '',
+      theme: 'gold',
+    });
+    incomingDisc.levels[0].modules[0].contents = [
+      {
+        ...existingContent,
+        id: existingContent.id,
+        disciplineId: incomingDisc.id,
+        levelId: incomingDisc.levels[0].id,
+        moduleId: incomingDisc.levels[0].modules[0].id,
+        title: 'Conteúdo Importado Colidente',
+      },
+    ];
+
+    const backup = {
+      ...repo.createBackupPayload(),
+      disciplines: [incomingDisc],
+      sessions: [],
+      errors: [],
+    };
+
+    const res = await repo.restoreFromBackup(JSON.stringify(backup), 'merge');
+    expect(res.ok).toBe(true);
+
+    const after = repo.loadAll();
+    const origDiscAfter = after.disciplines.find((d) => d.id === existingDisc.id)!;
+    const origContentAfter = flattenContents(origDiscAfter).find(
+      (c) => c.id === existingContent.id,
+    );
+    expect(origContentAfter?.title).toBe(existingContent.title);
+
+    const importedDiscAfter = after.disciplines.find((d) => d.name === 'Disciplina Externa')!;
+    const importedContents = flattenContents(importedDiscAfter);
+    expect(importedContents).toHaveLength(1);
+    expect(importedContents[0].title).toBe('Conteúdo Importado Colidente');
+    expect(importedContents[0].id).not.toBe(existingContent.id);
+  });
+
+  it('arquiva disciplina removendo-a do ciclo/trilhas ativas mas preservando horas estudadas no histórico', async () => {
+    const backend = new MemoryStorageBackend();
+    const repo = await UnifiedRepository.open(backend);
+    const disc = repo.loadAll().disciplines[0];
+    const nowIso = new Date().toISOString();
+
+    await repo.finishStudySession({
+      record: {
+        id: 'sess_arch_1',
+        origin: 'livre',
+        disciplineId: disc.id,
+        disciplineName: disc.name,
+        disciplineTheme: disc.theme,
+        contentId: null,
+        contentTitle: null,
+        cycleNumber: 0,
+        blockIndex: -1,
+        startedAt: nowIso,
+        endedAt: nowIso,
+        plannedMinutes: 40,
+        studiedMinutes: 40,
+        status: 'completed',
+        notes: 'Sessão antes de arquivar',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        syncStatus: 'pending',
+      },
+    });
+
+    await repo.archiveDiscipline(disc.id, disc.name);
+
+    const after = repo.loadAll();
+    expect(after.disciplines.some((d) => d.id === disc.id)).toBe(false);
+    expect(after.sessions.some((s) => s.id === 'sess_arch_1')).toBe(true);
+    expect(after.disciplineExamMap[disc.id]).toBe(disc.examId);
+  });
+
+  it('edita e exclui sessões do histórico, agenda nextReviewAt em erros e persiste meta semanal no backup', async () => {
+    const backend = new MemoryStorageBackend();
+    const repo = await UnifiedRepository.open(backend);
+    const disc = repo.loadAll().disciplines[0];
+    const content = flattenContents(disc)[0];
+    const nowIso = new Date().toISOString();
+
+    await repo.finishStudySession({
+      record: {
+        id: 'sess_edit_1',
+        origin: 'livre',
+        disciplineId: disc.id,
+        disciplineName: disc.name,
+        disciplineTheme: disc.theme,
+        contentId: null,
+        contentTitle: null,
+        cycleNumber: 0,
+        blockIndex: -1,
+        startedAt: nowIso,
+        endedAt: nowIso,
+        plannedMinutes: 50,
+        studiedMinutes: 50,
+        status: 'completed',
+        notes: 'Nota original',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        syncStatus: 'pending',
+      },
+    });
+
+    await repo.updateStudySession('sess_edit_1', {
+      studiedMinutes: 75,
+      notes: 'Nota corrigida',
+    });
+    const edited = repo.loadAll().sessions.find((s) => s.id === 'sess_edit_1');
+    expect(edited?.studiedMinutes).toBe(75);
+    expect(edited?.notes).toBe('Nota corrigida');
+
+    await repo.deleteStudySession('sess_edit_1');
+    expect(repo.loadAll().sessions.some((s) => s.id === 'sess_edit_1')).toBe(false);
+
+    // SRS em erros
+    const errRes = await repo.addErrorRecord({
+      disciplineId: disc.id,
+      contentId: content.id,
+      description: 'Erro SRS',
+      correction: 'Regra SRS',
+      prevention: '',
+      priority: 'alta',
+      origin: 'esquecimento',
+      registrationDate: '26/11/2026',
+    });
+    expect(errRes.ok).toBe(true);
+    if (errRes.ok) {
+      await repo.submitErrorReview({
+        error: errRes.value,
+        newPriority: 'media',
+        action: 'revisao_2_ciclo',
+      });
+      const afterMed = repo.loadAll().errors.find((e) => e.id === errRes.value.id);
+      expect(afterMed?.nextReviewAt).toBeTruthy();
+
+      await repo.submitErrorReview({
+        error: afterMed!,
+        newPriority: 'superado',
+        action: 'revisao_2_ciclo',
+      });
+      const afterSup = repo.loadAll().errors.find((e) => e.id === errRes.value.id);
+      expect(afterSup?.nextReviewAt).toBeNull();
+    }
+
+    // Meta semanal + backup
+    await repo.setWeeklyGoalMinutes(900);
+    expect(repo.getWeeklyGoalMinutes()).toBe(900);
+    const payload = repo.createBackupPayload();
+    expect(payload.weeklyGoalMinutes).toBe(900);
+
+    const repo2 = await UnifiedRepository.open(new MemoryStorageBackend());
+    const restoreRes = await repo2.restoreFromBackup(JSON.stringify(payload), 'replace');
+    expect(restoreRes.ok).toBe(true);
+    expect(repo2.getWeeklyGoalMinutes()).toBe(900);
+  });
+
+  it('suporta transações aninhadas com SAVEPOINT e rollback parcial em SqliteDatabase', async () => {
+    const db = await SqliteDatabase.open(null);
+    db.transaction(() => {
+      db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('outer', 'ok')");
+      expect(() => {
+        db.transaction(() => {
+          db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('inner', 'fail')");
+          throw new Error('Falha simulada na transação interna');
+        });
+      }).toThrow('Falha simulada');
+    });
+
+    const outer = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'outer'");
+    const inner = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'inner'");
+    db.close();
+
+    expect(outer?.value).toBe('ok');
+    expect(inner).toBeNull();
   });
 });

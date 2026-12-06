@@ -1,57 +1,16 @@
-import type { Discipline } from '../../types';
+import {
+  getActiveStudyDaysCount,
+  getCompletedContentsCount,
+  getOvercomeErrorsCount,
+  getTotalExercisesCorrect,
+  getTotalExercisesDone,
+  getTotalReviewsCount,
+  getTotalStudiedMinutes,
+} from '../metrics';
 import type {
-  AchievementContext,
   CardThemeDefinition,
   CollectibleCard,
 } from '../types';
-
-function getAllContents(disciplines: Discipline[]) {
-  return disciplines.flatMap((d) =>
-    d.levels.flatMap((l) => l.modules.flatMap((m) => m.contents)),
-  );
-}
-
-function getTotalStudiedMinutes(ctx: AchievementContext): number {
-  return ctx.sessions.reduce((acc, s) => acc + Math.max(0, s.studiedMinutes), 0);
-}
-
-function getCompletedContentsCount(ctx: AchievementContext): number {
-  return getAllContents(ctx.disciplines).filter((c) => c.status === 'concluido').length;
-}
-
-function getTotalExercisesDone(ctx: AchievementContext): number {
-  return getAllContents(ctx.disciplines).reduce((acc, c) => acc + c.exercisesDone, 0);
-}
-
-function getTotalExercisesCorrect(ctx: AchievementContext): number {
-  return getAllContents(ctx.disciplines).reduce((acc, c) => acc + c.exercisesCorrect, 0);
-}
-
-function getOvercomeErrorsCount(ctx: AchievementContext): number {
-  return ctx.errors.filter((e) => e.priority === 'superado').length;
-}
-
-function getActiveStudyDaysCount(ctx: AchievementContext): number {
-  const days = new Set<string>();
-  for (const s of ctx.sessions) {
-    if (s.endedAt) {
-      days.add(s.endedAt.slice(0, 10));
-    }
-  }
-  return days.size;
-}
-
-function getTotalReviewsCount(ctx: AchievementContext): number {
-  const contentReviews = getAllContents(ctx.disciplines).reduce(
-    (acc, c) => acc + c.reviewCount,
-    0,
-  );
-  const errorReviews = ctx.errors.reduce(
-    (acc, e) => acc + e.reviewHistory.length,
-    0,
-  );
-  return contentReviews + errorReviews;
-}
 
 export const BIBLICAL_THEME: CardThemeDefinition = {
   id: 'biblico',
