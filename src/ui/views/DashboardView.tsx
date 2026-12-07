@@ -6,6 +6,7 @@ import {
   Circle,
   Clock,
   Compass,
+  FileDown,
   Play,
   RefreshCw,
   Sparkles,
@@ -26,6 +27,7 @@ import {
 } from '../../domain/stats';
 import { daysUntilIsoDate, formatIsoDateBR } from '../../domain/text';
 import { AnalogClock } from '../components/AnalogClock';
+import { StudyReportModal } from '../components/StudyReportModal';
 import { CardInspectorModal } from '../components/cards/CardInspectorModal';
 import { TradingCard3D } from '../components/cards/TradingCard3D';
 
@@ -48,6 +50,7 @@ export const DashboardView: React.FC = () => {
   } = useApp();
 
   const [inspectCardIndex, setInspectCardIndex] = useState<number | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const global = useMemo(
     () => calculateGlobalMetrics(disciplines, sessions, errors),
@@ -244,6 +247,15 @@ export const DashboardView: React.FC = () => {
                 </span>
               </div>
             )}
+            <button
+              type="button"
+              onClick={() => setReportOpen(true)}
+              title="Gerar relatório em PDF, TXT ou resumo pronto para IA"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white text-[11.5px] font-medium shadow-[0_2px_8px_rgba(17,24,39,0.12)] transition cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Relatório
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('stats')}
@@ -547,6 +559,11 @@ export const DashboardView: React.FC = () => {
         activeIndex={inspectCardIndex}
         onClose={() => setInspectCardIndex(null)}
         onSelectIndex={(idx) => setInspectCardIndex(idx)}
+      />
+
+      <StudyReportModal
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
       />
     </div>
   );

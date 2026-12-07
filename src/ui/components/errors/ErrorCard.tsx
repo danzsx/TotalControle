@@ -221,16 +221,16 @@ export const ErrorCard: React.FC<ErrorCardProps> = ({
         </div>
 
         {/* Bloco 2: Correção / Fundamento (evocação ativa) */}
-        <div className="p-3.5 rounded-2xl bg-[#ECFDF5]/65 border border-[#A7F3D0]/60 flex flex-col justify-between gap-2.5">
+        <div className="p-3.5 rounded-2xl bg-[#ECFDF5]/65 dark:bg-[#064E3B]/30 border border-[#A7F3D0]/60 dark:border-[#059669]/35 flex flex-col justify-between gap-2.5">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#047857]">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#047857] dark:text-[#6EE7B7]">
               Correção / Fundamento
             </p>
             {isRevealed && (
               <button
                 type="button"
                 onClick={onToggleReveal}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#047857] hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#047857] dark:text-[#6EE7B7] hover:underline cursor-pointer"
               >
                 <EyeOff className="w-3 h-3" />
                 Ocultar
@@ -240,12 +240,12 @@ export const ErrorCard: React.FC<ErrorCardProps> = ({
 
           {isRevealed ? (
             <div className="space-y-2.5">
-              <p className="text-[#111827] leading-relaxed whitespace-pre-wrap">
+              <p className="text-[#111827] dark:text-[#F8FAFC] leading-relaxed whitespace-pre-wrap">
                 {error.correction}
               </p>
               {error.prevention && (
-                <div className="pt-2 border-t border-[#A7F3D0]/70 text-xs text-[#065F46] flex items-start gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#059669]" />
+                <div className="pt-2 border-t border-[#A7F3D0]/70 dark:border-[#059669]/35 text-xs text-[#065F46] dark:text-[#A7F3D0] flex items-start gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#059669] dark:text-[#34D399]" />
                   <span>
                     <strong>Como evitar:</strong> {error.prevention}
                   </span>
@@ -256,7 +256,7 @@ export const ErrorCard: React.FC<ErrorCardProps> = ({
             <button
               type="button"
               onClick={onToggleReveal}
-              className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 px-3 rounded-xl border border-dashed border-[#059669]/35 bg-white/85 text-xs font-medium text-[#047857] hover:bg-white transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 px-3 rounded-xl border border-dashed border-[#059669]/35 dark:border-[#34D399]/40 bg-white/85 dark:bg-[#0F172A]/80 text-xs font-medium text-[#047857] dark:text-[#6EE7B7] hover:bg-white dark:hover:bg-[#0F172A] transition-colors cursor-pointer"
             >
               <Eye className="w-3.5 h-3.5" />
               Tentar lembrar e revelar resposta

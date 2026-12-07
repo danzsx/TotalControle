@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Compass,
+  FileDown,
   Flame,
   Lightbulb,
   Sparkles,
@@ -31,6 +32,7 @@ import {
   weeklySummary,
   type HeatmapCell,
 } from '../../domain/stats';
+import { StudyReportModal } from '../components/StudyReportModal';
 
 type PeriodFilter = '7d' | '30d' | '90d' | 'all';
 
@@ -68,6 +70,7 @@ export const StatsView: React.FC = () => {
   const [period, setPeriod] = useState<PeriodFilter>('30d');
   const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
   const [hoveredHeatCell, setHoveredHeatCell] = useState<HeatmapCell | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const scopedDisciplines = scope === 'exam' ? disciplines : allDisciplines;
   const scopedSessions = scope === 'exam' ? sessions : allSessions;
@@ -296,6 +299,15 @@ export const StatsView: React.FC = () => {
             );
           })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setReportOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-[#111827] hover:bg-[#1F2937] text-white text-[12.5px] font-semibold shadow-sm transition cursor-pointer"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Relatório (PDF / IA)
+          </button>
         </div>
       </header>
 
@@ -973,6 +985,13 @@ export const StatsView: React.FC = () => {
           ))}
         </div>
       </section>
+
+      <StudyReportModal
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        initialScope={scope}
+        initialPeriod={period}
+      />
     </div>
   );
 };

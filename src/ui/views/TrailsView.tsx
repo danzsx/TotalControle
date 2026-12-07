@@ -288,8 +288,8 @@ export const TrailsView: React.FC = () => {
               onClick={() => selectActiveDiscipline(d.id)}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-[13px] font-medium border transition cursor-pointer ${
                 isSelected
-                  ? 'bg-white border-[#EAE9E4] text-[#111827] font-semibold shadow-[0_2px_10px_rgba(17,24,39,0.05)]'
-                  : 'bg-white/55 border-transparent text-[#6B7280] hover:bg-white/90 hover:text-[#111827]'
+                  ? 'bg-white dark:bg-[#1E293B] border-[#EAE9E4] dark:border-[#334155] text-[#111827] dark:text-[#F8FAFC] font-semibold shadow-[0_2px_10px_rgba(17,24,39,0.05)]'
+                  : 'bg-white/55 dark:bg-[#0F172A]/75 border-transparent dark:border-[#1E293B] text-[#6B7280] dark:text-[#CBD5E1] hover:bg-white/90 dark:hover:bg-[#1E293B] hover:text-[#111827] dark:hover:text-[#F8FAFC]'
               }`}
             >
               <span className={`w-2.5 h-2.5 rounded-full ${theme.dot}`} />

@@ -35,6 +35,10 @@ export interface DesktopBridge {
     defaultName: string;
     bytesArray: Uint8Array | number[];
   }) => Promise<{ canceled: boolean; filePath?: string; error?: string }>;
+  exportPdfFromHtml?: (payload: {
+    defaultName: string;
+    html: string;
+  }) => Promise<{ canceled: boolean; filePath?: string; error?: string }>;
 }
 
 declare global {
@@ -144,6 +148,89 @@ function triggerBrowserDownload(filename: string, blob: Blob): void {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+export async function exportReportTxtFile(
+  defaultName: string,
+  content: string,
+): Promise<{ saved: boolean; filePath?: string }> {
+  const desktop =
+    typeof window !== 'undefined' ? window.totalControleDesktop : undefined;
+  if (desktop?.isDesktop) {
+    const res = await desktop.exportTextFile({
+      defaultName,
+      content,
+      filters: [
+        { name: 'Arquivo de Texto', extensions: ['txt'] },
+        { name: 'Todos os arquivos', extensions: ['*'] },
+      ],
+    });
+    if (res.error) throw new Error(res.error);
+    return { saved: !res.canceled, filePath: res.filePath };
+  }
+  triggerBrowserDownload(
+    defaultName,
+    new Blob([content], { type: 'text/plain;charset=utf-8' }),
+  );
+  return { saved: true };
+}
+
+export async function exportReportPdfFile(
+  defaultName: string,
+  html: string,
+): Promise<{ saved: boolean; method: 'desktop-pdf' | 'browser-print'; filePath?: string }> {
+  const desktop =
+    typeof window !== 'undefined' ? window.totalControleDesktop : undefined;
+  if (desktop?.isDesktop && desktop.exportPdfFromHtml) {
+    const res = await desktop.exportPdfFromHtml({ defaultName, html });
+    if (res.error) throw new Error(res.error);
+    return { saved: !res.canceled, method: 'desktop-pdf', filePath: res.filePath };
+  }
+
+  // Fallback para ambiente web: iframe oculto com diálogo nativo "Salvar como PDF"
+  return new Promise((resolve, reject) => {
+    try {
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(iframe);
+
+      const cleanup = () => {
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1000);
+      };
+
+      iframe.onload = () => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          cleanup();
+          resolve({ saved: true, method: 'browser-print' });
+        } catch (err) {
+          cleanup();
+          reject(err);
+        }
+      };
+
+      const doc = iframe.contentDocument || iframe.contentWindow?.document;
+      if (!doc) {
+        cleanup();
+        reject(new Error('Não foi possível preparar a janela de impressão.'));
+        return;
+      }
+      doc.open();
+      doc.write(html);
+      doc.close();
+    } catch (err) {
+      reject(err);
+    }
+  });
 }
 
 export interface StorageBackend {

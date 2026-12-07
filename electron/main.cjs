@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { pathToFileURL } = require('url');
 
 protocol.registerSchemesAsPrivileged([
@@ -346,6 +347,58 @@ app.whenReady().then(() => {
       return { canceled: false, filePath };
     } catch (err) {
       return { canceled: true, error: err.message };
+    }
+  });
+
+  ipcMain.handle('files:export-pdf', async (_event, { defaultName, html }) => {
+    let printWin = null;
+    let tempHtmlPath = null;
+    try {
+      const { canceled, filePath } = await dialog.showSaveDialog({
+        defaultPath: defaultName || 'relatorio-estudos.pdf',
+        filters: [{ name: 'Documento PDF', extensions: ['pdf'] }],
+      });
+      if (canceled || !filePath) return { canceled: true };
+
+      tempHtmlPath = path.join(
+        os.tmpdir(),
+        `totalcontrole-report-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`,
+      );
+      await fs.promises.writeFile(tempHtmlPath, String(html || ''), 'utf-8');
+
+      printWin = new BrowserWindow({
+        show: false,
+        width: 900,
+        height: 1200,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      });
+
+      await printWin.loadFile(tempHtmlPath);
+      const pdfBuffer = await printWin.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4',
+        margins: {
+          top: 0.4,
+          bottom: 0.4,
+          left: 0.4,
+          right: 0.4,
+        },
+      });
+      await fs.promises.writeFile(filePath, pdfBuffer);
+      return { canceled: false, filePath };
+    } catch (err) {
+      return { canceled: true, error: err.message };
+    } finally {
+      if (printWin && !printWin.isDestroyed()) {
+        printWin.destroy();
+      }
+      if (tempHtmlPath) {
+        fs.promises.unlink(tempHtmlPath).catch(() => undefined);
+      }
     }
   });
 

@@ -10,5 +10,6 @@ contextBridge.exposeInMainWorld('totalControleDesktop', {
   revealDataFolder: () => ipcRenderer.invoke('db:reveal-folder'),
   exportTextFile: (payload) => ipcRenderer.invoke('files:export', payload),
   exportSqliteFile: (payload) => ipcRenderer.invoke('files:export-sqlite', payload),
+  exportPdfFromHtml: (payload) => ipcRenderer.invoke('files:export-pdf', payload),
 });
 
